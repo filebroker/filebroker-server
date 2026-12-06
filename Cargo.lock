@@ -1144,6 +1144,7 @@ dependencies = [
  "rusty_pool",
  "serde",
  "serde_json",
+ "strsim",
  "tempfile",
  "tera",
  "thiserror 2.0.21",

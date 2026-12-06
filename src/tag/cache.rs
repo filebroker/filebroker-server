@@ -99,22 +99,59 @@ pub(crate) fn fuzzy_word_count(text: &str) -> usize {
     FUZZY_WORDS.find_iter(text).count()
 }
 
-/// Test the entire query against contiguous spans of complete words.
-/// Unlike find_words_iter(), this also supports multiword search terms.
-fn fuzzy_name_matches(query: &str, name: &str) -> bool {
-    let words: Vec<_> = FUZZY_WORDS.find_iter(name).collect();
-    if fuzzy_word_count(query) > words.len() {
+/// Require every query word to match a candidate word within the permitted Levenshtein distance.
+/// Mirrors the PostgreSQL fuzzy_text_matches() function.
+fn fuzzy_text_matches(query: &str, candidate: &str) -> bool {
+    let query = query.to_lowercase();
+    let candidate = candidate.to_lowercase();
+
+    let mut query_words = FUZZY_WORDS.find_iter(&query).peekable();
+    let candidate_words: Vec<_> = FUZZY_WORDS
+        .find_iter(&candidate)
+        .map(|word| (word.as_str(), word.as_str().chars().count()))
+        .collect();
+
+    if query_words.peek().is_none() {
         return false;
     }
+
+    query_words.all(|query_word| {
+        let query_word = query_word.as_str();
+        let query_len = query_word.chars().count();
+
+        let max_distance = match query_len {
+            0..=3 => 0,
+            4..=7 => 1,
+            _ => 2,
+        };
+
+        candidate_words
+            .iter()
+            .any(|&(candidate_word, candidate_len)| {
+                query_word == candidate_word
+                    || (query_len.abs_diff(candidate_len) <= max_distance
+                        && query_len <= 255
+                        && candidate_len <= 255
+                        && strsim::levenshtein(query_word, candidate_word) <= max_distance)
+            })
+    })
+}
+
+/// Test the entire query against contiguous spans of complete words.
+/// Multiword queries additionally require every query word to match a candidate word within the permitted Levenshtein distance.
+fn fuzzy_name_matches(query: &str, name: &str) -> bool {
+    let words: Vec<_> = FUZZY_WORDS.find_iter(name).collect();
+
     for (i, first) in words.iter().enumerate() {
         for last in &words[i..] {
             if trigram::similarity(query, &name[first.start()..last.end()])
                 > FUZZY_SIMILARITY_THRESHOLD
             {
-                return true;
+                return fuzzy_word_count(query) <= 1 || fuzzy_text_matches(query, name);
             }
         }
     }
+
     false
 }
 
@@ -1359,5 +1396,52 @@ mod tests {
         );
 
         assert_eq!(pk_shard(-1), SHARDS - 1);
+    }
+
+    #[test]
+    fn multiword_fuzzy_search_requires_all_query_words_to_match() {
+        let cache = TagCacheSnapshot::from_rows(
+            1,
+            vec![
+                row(151, "Aston Martin", &[]),
+                row(875, "Martin O'Donnell", &[]),
+                row(876, "Michael Salvatori", &[]),
+                row(877, "Martin", &[]),
+            ],
+        );
+
+        assert_eq!(cache.fuzzy_effective_pks("aston martin"), vec![151]);
+        assert_eq!(cache.fuzzy_effective_pks("aston martn"), vec![151]);
+        assert_eq!(cache.fuzzy_effective_pks("martin aston"), vec![151]);
+        assert_eq!(cache.fuzzy_effective_pks("martin"), vec![151, 875, 877]);
+    }
+
+    #[test]
+    fn fuzzy_text_matches_respects_word_distance_thresholds() {
+        // Exact matches, case insensitivity and word order.
+        assert!(fuzzy_text_matches("aston martin", "Aston Martin"));
+        assert!(fuzzy_text_matches("martin aston", "Aston Martin"));
+
+        // All query words must match.
+        assert!(!fuzzy_text_matches("aston martin", "Martin O'Donnell"));
+        assert!(!fuzzy_text_matches("aston martin", "Martin"));
+        assert!(!fuzzy_text_matches(
+            "in the end",
+            "Scoring The End Of The World"
+        ));
+
+        // Words of up to three characters require exact matches.
+        assert!(fuzzy_text_matches("the end", "The End"));
+        assert!(!fuzzy_text_matches("the end", "The And"));
+
+        // Words of four to seven characters permit one edit.
+        assert!(fuzzy_text_matches("aston martn", "Aston Martin"));
+        assert!(!fuzzy_text_matches("aston mart", "Aston Martin"));
+
+        // Longer words permit two edits.
+        assert!(fuzzy_text_matches("soundtrack", "soundtrak"));
+        assert!(fuzzy_text_matches("soundtrack", "soundtrac"));
+        assert!(fuzzy_text_matches("soundtrack", "soundtrc"));
+        assert!(!fuzzy_text_matches("soundtrack", "soundtr"));
     }
 }

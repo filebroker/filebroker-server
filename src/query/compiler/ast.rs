@@ -1393,9 +1393,13 @@ impl Visitor for QueryBuilderVisitor<'_> {
             let key = format!("fts'tag:{search_term}");
 
             let condition = if use_trigram_search {
-                format!(
-                    r"'{search_term}' <<% tag.tag_name AND regexp_count(tag.tag_name, '\w+') >= {search_word_count}"
-                )
+                let word_match_condition = if search_word_count > 1 {
+                    format!(" AND fuzzy_text_matches('{search_term}', tag.tag_name)")
+                } else {
+                    String::new()
+                };
+
+                format!("'{search_term}' <<% tag.tag_name{word_match_condition}")
             } else {
                 format!("lower(tag.tag_name) = lower('{search_term}')")
             };
@@ -2845,14 +2849,16 @@ mod tests {
     }
 
     #[test]
-    fn fuzzy_fulltext_tag_fallback_requires_enough_tag_words() {
+    fn multiword_fuzzy_fulltext_tag_fallback_adds_word_matching_filter() {
         let related = (1_000..1_128).collect();
         let snapshot = cache(vec![(42, "Family Guy Star Wars".to_owned(), related)]);
+
         let (_, ctes) = render(snapshot, TestExpression::Fulltext("family guy star wars"));
 
         assert_eq!(ctes.len(), 2);
         assert!(ctes.iter().any(|cte| cte.contains(
-            r"'family guy star wars' <<% tag.tag_name AND regexp_count(tag.tag_name, '\w+') >= 4"
+            "'family guy star wars' <<% tag.tag_name \
+         AND fuzzy_text_matches('family guy star wars', tag.tag_name)"
         )));
     }
 
@@ -2869,6 +2875,7 @@ mod tests {
             ctes.iter()
                 .any(|cte| cte.contains("SELECT tag_key FROM tag_fuzzy_cte0"))
         );
+        assert!(ctes.iter().all(|cte| !cte.contains("fuzzy_text_matches(")));
     }
 
     #[test]
@@ -2939,5 +2946,19 @@ mod tests {
 
         assert!(sql.contains("lower(tag.tag_name) = lower('AI')"), "{sql}");
         assert!(sql.contains("SELECT tag_key FROM tag_fuzzy_cte0"), "{sql}");
+    }
+
+    #[test]
+    fn multiword_fuzzy_fulltext_excludes_partial_tag_matches() {
+        let snapshot = cache(vec![
+            (151, "Aston Martin".to_owned(), vec![]),
+            (875, "Martin O'Donnell".to_owned(), vec![]),
+        ]);
+
+        let (_, ctes) = render(snapshot, TestExpression::Fulltext("aston martin"));
+
+        assert_eq!(ctes.len(), 1);
+        assert!(ctes[0].contains("fk_tag IN (151)"));
+        assert!(!ctes[0].contains("875"));
     }
 }

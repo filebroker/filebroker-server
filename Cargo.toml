@@ -55,6 +55,7 @@ rustls-pemfile = "2.2.0"
 rusty_pool = "1.0.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["raw_value"] }
+strsim = "0.11.1"
 tempfile = "3.27.0"
 tera = { version = "2.4.0", features = ["glob_fs"] }
 thiserror = "2.0.20"
