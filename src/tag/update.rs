@@ -62,6 +62,13 @@ pub async fn upsert_tag_handler(
         )))
     })?;
 
+    if (upsert_tag_request.auto_match_condition_post.is_some()
+        || upsert_tag_request.auto_match_condition_collection.is_some())
+        && !user.is_admin
+    {
+        return Err(warp::reject::custom(Error::UserNotAdmin));
+    }
+
     let tag_name = sanitize_tag(&upsert_tag_request.tag_name);
 
     if let Some(ref mut parent_pks) = upsert_tag_request.parent_pks {
