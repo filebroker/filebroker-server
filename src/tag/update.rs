@@ -960,7 +960,7 @@ pub async fn update_tag_category_handler(
                             diesel::update(tag::table)
                                 .filter(tag::pk.eq(tag.pk))
                                 .set(
-                                    tag::auto_match_condition_collection
+                                    tag::compiled_auto_match_condition_collection
                                         .eq(compiled_tag_auto_match_condition_collection
                                             .unwrap_or_else(|| String::from(""))),
                                 )
