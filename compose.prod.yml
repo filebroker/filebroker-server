@@ -12,7 +12,7 @@ x-env-files: &env-files
 
 services:
   filebroker-server-castor:
-    image: ghcr.io/filebroker/filebroker-server:latest
+    image: ghcr.io/filebroker/filebroker-server:${FILEBROKER_SERVER_VERSION:-latest}
     restart: unless-stopped
     stop_grace_period: 4h
 
@@ -35,7 +35,7 @@ services:
       - "host.docker.internal:host-gateway"
 
   filebroker-server-pollux:
-    image: ghcr.io/filebroker/filebroker-server:latest
+    image: ghcr.io/filebroker/filebroker-server:${FILEBROKER_SERVER_VERSION:-latest}
     restart: unless-stopped
     stop_grace_period: 4h
 
@@ -58,7 +58,7 @@ services:
       - "host.docker.internal:host-gateway"
 
   nginx:
-    image: ghcr.io/filebroker/filebroker-client:latest
+    image: ghcr.io/filebroker/filebroker-client:${FILEBROKER_CLIENT_VERSION:-latest}
     restart: unless-stopped
 
     env_file: *env-files
