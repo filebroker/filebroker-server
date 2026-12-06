@@ -731,7 +731,10 @@ pub async fn update_tag(
 
         let compiled_auto_match_condition_post = compile_auto_match_condition(
             tag.tag_name.clone(),
-            update.auto_match_condition_post.clone(),
+            update
+                .auto_match_condition_post
+                .clone()
+                .or_else(|| tag.auto_match_condition_post.clone()),
             updated_category
                 .as_ref()
                 .and_then(|tc| tc.auto_match_condition_post.clone()),
@@ -742,7 +745,10 @@ pub async fn update_tag(
 
         let compiled_auto_match_condition_collection = compile_auto_match_condition(
             tag.tag_name.clone(),
-            update.auto_match_condition_collection.clone(),
+            update
+                .auto_match_condition_collection
+                .clone()
+                .or_else(|| tag.auto_match_condition_collection.clone()),
             updated_category
                 .as_ref()
                 .and_then(|tc| tc.auto_match_condition_collection.clone()),
