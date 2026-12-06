@@ -136,6 +136,8 @@ pub async fn upsert_tag_handler(
                     add_tag_aliases(&tag, alias_pks, connection).await?;
                 }
 
+                validate_tag_relationship_counts(tag.pk, connection).await?;
+
                 let tag_category = match upsert_tag_request.tag_category {
                     Some(tag_category) if !tag_category.is_empty() => {
                         let found_tag_category = tag_category::table
@@ -640,19 +642,7 @@ pub async fn update_tag(
      * the parent count before alias insertion would not validate the actual final state.
      */
     if parents_changed || aliases_changed {
-        let curr_parents = get_tag_parents_pks(tag.pk, connection).await?;
-        if curr_parents.len() > 25 {
-            return Err(TransactionRuntimeError::Rollback(Error::BadRequestError(
-                String::from("Cannot set more than 25 parents"),
-            )));
-        }
-
-        let curr_aliases = get_tag_aliases_pks(tag.pk, connection).await?;
-        if curr_aliases.len() > 25 {
-            return Err(TransactionRuntimeError::Rollback(Error::BadRequestError(
-                String::from("Cannot set more than 25 aliases"),
-            )));
-        }
+        validate_tag_relationship_counts(tag.pk, connection).await?;
     }
 
     let mut update = TagUpdateOptional {
@@ -998,4 +988,25 @@ pub async fn update_tag_category_handler(
     }
 
     Ok(warp::reply::json(&updated_tag_category))
+}
+
+async fn validate_tag_relationship_counts(
+    tag_pk: i64,
+    connection: &mut AsyncPgConnection,
+) -> Result<(), TransactionRuntimeError> {
+    let curr_parents = get_tag_parents_pks(tag_pk, connection).await?;
+    if curr_parents.len() > 25 {
+        return Err(TransactionRuntimeError::Rollback(Error::BadRequestError(
+            String::from("Cannot set more than 25 parents"),
+        )));
+    }
+
+    let curr_aliases = get_tag_aliases_pks(tag_pk, connection).await?;
+    if curr_aliases.len() > 25 {
+        return Err(TransactionRuntimeError::Rollback(Error::BadRequestError(
+            String::from("Cannot set more than 25 aliases"),
+        )));
+    }
+
+    Ok(())
 }
