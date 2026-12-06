@@ -1175,16 +1175,7 @@ pub fn compile_auto_match_condition(
         return Ok(None);
     }
 
-    let query_parameters_filter = QueryParametersFilter {
-        limit: None,
-        page: None,
-        query: None,
-        exclude_window: None,
-        shuffle: None,
-        writable_only: None,
-        constriction: None,
-        access_filter: None,
-    };
+    let query_parameters_filter = QueryParametersFilter::default();
     let mut query_parameters = prepare_query_parameters(&query_parameters_filter, &None, &scope)?;
     query_parameters.privileged = true;
     // placeholder for filter_condition in evaluate_tag_auto_match_condition

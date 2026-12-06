@@ -139,7 +139,7 @@ pub struct QueryParametersFilter {
     pub page: Option<u32>,
     #[validate(length(min = 0, max = 1024))]
     pub query: Option<String>,
-    pub exclude_window: Option<bool>,
+    pub include_window: Option<bool>,
     pub shuffle: Option<bool>,
     pub writable_only: Option<bool>,
     #[validate(length(max = 1024))]
@@ -546,11 +546,11 @@ pub async fn get_post_handler(
         edit_user,
     } = post;
 
-    let page = query_parameters_filter.page;
-    let exclude_window = query_parameters_filter.exclude_window;
-    let query_parameters = prepare_query_parameters(&query_parameters_filter, &user, &scope)?;
-    let max_limit = query_parameters.pagination.as_ref().map(|p| p.max_limit);
-    let (prev_post, next_post) = if !exclude_window.unwrap_or(false) {
+    let include_window = query_parameters_filter.include_window.unwrap_or(false);
+    let (prev_post, next_post) = if include_window {
+        let page = query_parameters_filter.page;
+        let query_parameters = prepare_query_parameters(&query_parameters_filter, &user, &scope)?;
+        let max_limit = query_parameters.pagination.as_ref().map(|p| p.max_limit);
         let sql_query = compiler::compile_window_query(
             post_collection_item
                 .as_ref()
@@ -763,14 +763,10 @@ pub async fn find_all_posts(
     let scope = Scope::Post;
 
     let query_parameters_filter = QueryParametersFilter {
-        limit: None,
-        page: None,
         query: Some(query),
-        exclude_window: None,
-        shuffle: None,
-        writable_only: None,
         constriction,
         access_filter,
+        ..Default::default()
     };
 
     let mut query_parameters = prepare_query_parameters(&query_parameters_filter, user, &scope)?;
