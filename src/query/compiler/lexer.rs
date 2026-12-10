@@ -399,7 +399,7 @@ impl State {
                             start: self.conception_idx,
                             end: pos,
                         },
-                        parsed_token: ParsedToken::StaticToken(Tag::clone(equality_tag)),
+                        parsed_token: ParsedToken::StaticToken(*equality_tag),
                     });
 
                     State {
