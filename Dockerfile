@@ -2,7 +2,7 @@
 
 FROM rust:trixie
 
-ARG FFMPEG_VERSION=filebroker-9.0.1-2
+ARG FFMPEG_VERSION=filebroker-9.1-2
 
 #
 # Install filebroker FFmpeg.

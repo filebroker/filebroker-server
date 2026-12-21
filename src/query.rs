@@ -150,10 +150,9 @@ pub struct QueryParametersFilter {
 /// Represents the different access levels for search queries. Each level includes the lower levels,
 /// meaning All sees all results the user is allowed to access, Shared sees shared and own
 /// results and Own only sees results belonging to the user.
-#[derive(
-    Clone, Copy, Debug, Default, Deserialize, diesel_derive_enum::DbEnum, PartialEq, Serialize,
-)]
-#[ExistingTypePath = "crate::schema::sql_types::AccessFilter"]
+#[derive(Clone, Copy, Debug, Default, Deserialize, diesel::types::Enum, PartialEq, Serialize)]
+#[diesel(sql_type = crate::schema::sql_types::AccessFilter)]
+#[diesel(rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum AccessFilter {
     #[default]
@@ -987,6 +986,7 @@ pub fn prepare_query_parameters(
                     String::from(
                         "post_s3_object.thumbnail_disabled AS post_s3_object_thumbnail_disabled",
                     ),
+                    String::from("post_s3_object.object_type AS post_s3_object_object_type"),
                     String::from(
                         "s3_object_metadata.object_key AS post_s3_object_metadata_object_key",
                     ),
@@ -1184,6 +1184,7 @@ pub fn prepare_query_parameters(
                     String::from(
                         "poster_object.thumbnail_disabled AS post_collection_poster_thumbnail_disabled",
                     ),
+                    String::from("poster_object.object_type AS post_collection_poster_object_type"),
                     String::from("create_user.pk AS post_collection_create_user_pk"),
                     String::from("create_user.user_name AS post_collection_create_user_user_name"),
                     String::from(
@@ -1321,6 +1322,7 @@ pub fn prepare_query_parameters(
                 String::from(
                     "post_s3_object.thumbnail_disabled AS post_s3_object_thumbnail_disabled",
                 ),
+                String::from("post_s3_object.object_type AS post_s3_object_object_type"),
                 String::from("s3_object_metadata.object_key AS post_s3_object_metadata_object_key"),
                 String::from("s3_object_metadata.file_type AS post_s3_object_metadata_file_type"),
                 String::from(
@@ -1437,6 +1439,7 @@ pub fn prepare_query_parameters(
                 String::from(
                     "poster_object.thumbnail_disabled AS post_collection_poster_thumbnail_disabled",
                 ),
+                String::from("poster_object.object_type AS post_collection_poster_object_type"),
                 String::from("post_collection_create_user.pk AS post_collection_create_user_pk"),
                 String::from(
                     "post_collection_create_user.user_name AS post_collection_create_user_user_name",

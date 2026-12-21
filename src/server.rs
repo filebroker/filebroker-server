@@ -21,6 +21,7 @@ use hyper_util::{
 };
 use mime::Mime;
 use rustls::ServerConfig;
+use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer};
 use std::future::ready;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -79,7 +80,10 @@ pub async fn run_warp_server(http_worker_rt: Arc<Runtime>) {
         let certs = load_certs(CERT_PATH.as_ref().unwrap()).expect("Failed to load TLS cert");
         let key =
             load_private_key(KEY_PATH.as_ref().unwrap()).expect("Failed to load TLS private key");
-        let server_config = ServerConfig::builder()
+        let provider = aws_lc_rs::default_provider();
+        let server_config = ServerConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()
+            .expect("Failed to configure server TLS protocol versions")
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .expect("Failed to build TLS ServerConfig");
@@ -1008,7 +1012,17 @@ pub async fn shutdown_server() {
     log::info!("Shutting down http server worker runtime");
 }
 
-pub fn root_certs() -> rustls::RootCertStore {
+pub fn pg_tls_connector() -> tokio_postgres_rustls::MakeRustlsConnect {
+    let provider = aws_lc_rs::default_provider();
+    let config = rustls::ClientConfig::builder_with_provider(provider.into())
+        .with_safe_default_protocol_versions()
+        .expect("Failed to configure PostgreSQL TLS protocol versions")
+        .with_root_certificates(root_certs())
+        .with_no_client_auth();
+    tokio_postgres_rustls::MakeRustlsConnect::new(config)
+}
+
+fn root_certs() -> rustls::RootCertStore {
     let mut roots = rustls::RootCertStore::empty();
     let certs =
         rustls_native_certs::load_native_certs().expect("Failed to load native certificates");

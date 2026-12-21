@@ -42,6 +42,12 @@ use crate::{
 mod captcha;
 
 lazy_static! {
+    static ref JWT_ENCODING_KEY: EncodingKey =
+        EncodingKey::from_secret(&crate::JWT_SECRET.to_be_bytes())
+            .expect("JWT_SECRET.to_be_bytes() is never empty");
+    static ref JWT_DECODING_KEY: DecodingKey =
+        DecodingKey::from_secret(&crate::JWT_SECRET.to_be_bytes())
+            .expect("JWT_SECRET.to_be_bytes() is never empty");
     pub static ref ACCESS_TOKEN_EXPIRATION: Duration = Duration::hours(3);
     pub static ref REFRESH_TOKEN_EXPIRATION: Duration = Duration::weeks(1);
     pub static ref EMAIL_CONFIRMATION_TOKEN_EXPIRATION: Duration = Duration::hours(24);
@@ -129,7 +135,7 @@ async fn get_user_from_auth_header(header_map: HeaderMap) -> Result<Option<User>
     // fails if expired
     let token_data = decode::<Claims>(
         jwt_token,
-        &DecodingKey::from_secret(&crate::JWT_SECRET.to_be_bytes()),
+        &JWT_DECODING_KEY,
         &Validation::new(Algorithm::HS512),
     )
     .map_err(|_| warp::reject::custom(Error::InvalidJwtError))?;
@@ -316,14 +322,7 @@ fn create_login_response_struct(
     };
 
     let header = Header::new(Algorithm::HS512);
-    let token = match encode(
-        &header,
-        &claims,
-        &EncodingKey::from_secret(&crate::JWT_SECRET.to_be_bytes()),
-    ) {
-        Ok(token) => token,
-        Err(_) => return Err(Error::JwtCreationError),
-    };
+    let token = encode(&header, &claims, &JWT_ENCODING_KEY).map_err(|_| Error::JwtCreationError)?;
 
     Ok(LoginResponse {
         token,

@@ -356,6 +356,9 @@ pub struct PostS3Object {
     #[diesel(sql_type = Bool)]
     #[diesel(column_name = "post_s3_object_thumbnail_disabled")]
     pub thumbnail_disabled: bool,
+    #[diesel(sql_type = crate::schema::sql_types::ObjectType)]
+    #[diesel(column_name = "post_s3_object_object_type")]
+    pub object_type: ObjectType,
 }
 
 impl From<S3Object> for PostS3Object {
@@ -377,6 +380,7 @@ impl From<S3Object> for PostS3Object {
             hls_fail_count: value.hls_fail_count,
             thumbnail_fail_count: value.thumbnail_fail_count,
             thumbnail_disabled: value.thumbnail_disabled,
+            object_type: value.object_type,
         }
     }
 }
@@ -733,6 +737,9 @@ pub struct PostCollectionPosterS3Object {
     #[diesel(sql_type = Bool)]
     #[diesel(column_name = "post_collection_poster_thumbnail_disabled")]
     pub thumbnail_disabled: bool,
+    #[diesel(sql_type = crate::schema::sql_types::ObjectType)]
+    #[diesel(column_name = "post_collection_poster_object_type")]
+    pub object_type: ObjectType,
 }
 
 impl From<S3Object> for PostCollectionPosterS3Object {
@@ -754,6 +761,7 @@ impl From<S3Object> for PostCollectionPosterS3Object {
             hls_fail_count: value.hls_fail_count,
             thumbnail_fail_count: value.thumbnail_fail_count,
             thumbnail_disabled: value.thumbnail_disabled,
+            object_type: value.object_type,
         }
     }
 }
@@ -1360,8 +1368,10 @@ pub struct NewBroker {
     pub total_quota: Option<i64>,
 }
 
-#[derive(Clone, diesel_derive_enum::DbEnum, Debug, Serialize)]
-#[ExistingTypePath = "crate::schema::sql_types::BrokerAuditAction"]
+#[derive(Clone, diesel::types::Enum, Debug, Serialize)]
+#[diesel(sql_type = crate::schema::sql_types::BrokerAuditAction)]
+#[diesel(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum BrokerAuditAction {
     Edit,
     BucketConnectionEdit,
@@ -1429,8 +1439,10 @@ pub struct S3Object {
     pub object_type: ObjectType,
 }
 
-#[derive(Clone, diesel_derive_enum::DbEnum, Debug, QueryId, Serialize)]
-#[ExistingTypePath = "crate::schema::sql_types::ObjectType"]
+#[derive(Clone, diesel::types::Enum, Debug, QueryId, Serialize)]
+#[diesel(sql_type = crate::schema::sql_types::ObjectType)]
+#[diesel(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum ObjectType {
     Original,
     Thumbnail,
@@ -1566,8 +1578,10 @@ pub struct UserGroupInvite {
     pub revoked: bool,
 }
 
-#[derive(Clone, diesel_derive_enum::DbEnum, Debug, Serialize)]
-#[ExistingTypePath = "crate::schema::sql_types::UserGroupAuditAction"]
+#[derive(Clone, diesel::types::Enum, Debug, Serialize)]
+#[diesel(sql_type = crate::schema::sql_types::UserGroupAuditAction)]
+#[diesel(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum UserGroupAuditAction {
     Edit,
     Join,
@@ -2179,8 +2193,9 @@ pub struct ReconcileTagMatchingCountsTask {
     pub fail_count: i32,
 }
 
-#[derive(diesel_derive_enum::DbEnum, Clone, Copy, Debug, Serialize, Deserialize)]
-#[ExistingTypePath = "crate::schema::sql_types::StoredQueryScope"]
+#[derive(Clone, Copy, Debug, diesel::types::Enum, Serialize, Deserialize)]
+#[diesel(sql_type = crate::schema::sql_types::StoredQueryScope)]
+#[diesel(rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum StoredQueryScope {
     Post,

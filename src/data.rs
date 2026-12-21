@@ -632,13 +632,8 @@ pub fn create_bucket(
         })
     }?;
 
-    let credentials = Credentials {
-        access_key: Some(String::from(access_key)),
-        secret_key: Some(String::from(secret_key)),
-        security_token: None,
-        session_token: None,
-        expiration: None,
-    };
+    let credentials = Credentials::new(Some(access_key), Some(secret_key), None, None, None)
+        .map_err(|e| Error::InvalidBucketError(e.to_string()))?;
 
     Bucket::new(bucket_name, region, credentials)
         .map_err(|e| Error::InvalidBucketError(e.to_string()))

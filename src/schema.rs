@@ -3,18 +3,22 @@
 pub mod sql_types {
     #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
     #[diesel(postgres_type(name = "access_filter"))]
+    #[diesel(enum_type)]
     pub struct AccessFilter;
 
     #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
     #[diesel(postgres_type(name = "broker_audit_action"))]
+    #[diesel(enum_type)]
     pub struct BrokerAuditAction;
 
     #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
     #[diesel(postgres_type(name = "object_type"))]
+    #[diesel(enum_type)]
     pub struct ObjectType;
 
     #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
     #[diesel(postgres_type(name = "stored_query_scope"))]
+    #[diesel(enum_type)]
     pub struct StoredQueryScope;
 
     #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
@@ -23,6 +27,7 @@ pub mod sql_types {
 
     #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]
     #[diesel(postgres_type(name = "user_group_audit_action"))]
+    #[diesel(enum_type)]
     pub struct UserGroupAuditAction;
 
     #[derive(diesel::query_builder::QueryId, diesel::sql_types::SqlType)]

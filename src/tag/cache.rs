@@ -625,10 +625,7 @@ where
 
 async fn connect_listener() -> Result<ListenerSession, tokio_postgres::Error> {
     let (client, notifications) = if *PG_ENABLE_SSL {
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(crate::server::root_certs())
-            .with_no_client_auth();
-        let tls = tokio_postgres_rustls::MakeRustlsConnect::new(config);
+        let tls = crate::server::pg_tls_connector();
         let (client, connection) = tokio_postgres::connect(&DATABASE_URL, tls).await?;
         (client, drive_notifications(connection))
     } else {
