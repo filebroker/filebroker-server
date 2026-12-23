@@ -1,11 +1,10 @@
-use std::net::IpAddr;
+use std::{net::IpAddr, sync::LazyLock};
 
 use bcrypt::{DEFAULT_COST, hash, verify};
 use chrono::{DateTime, Duration, offset::Utc};
 use diesel::{dsl::count, expression_methods::BoolExpressionMethods};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
-use lazy_static::lazy_static;
 use passwords::PasswordGenerator;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -41,18 +40,20 @@ use crate::{
 
 mod captcha;
 
-lazy_static! {
-    static ref JWT_ENCODING_KEY: EncodingKey =
-        EncodingKey::from_secret(&crate::JWT_SECRET.to_be_bytes())
-            .expect("JWT_SECRET.to_be_bytes() is never empty");
-    static ref JWT_DECODING_KEY: DecodingKey =
-        DecodingKey::from_secret(&crate::JWT_SECRET.to_be_bytes())
-            .expect("JWT_SECRET.to_be_bytes() is never empty");
-    pub static ref ACCESS_TOKEN_EXPIRATION: Duration = Duration::hours(3);
-    pub static ref REFRESH_TOKEN_EXPIRATION: Duration = Duration::weeks(1);
-    pub static ref EMAIL_CONFIRMATION_TOKEN_EXPIRATION: Duration = Duration::hours(24);
-    pub static ref ONE_TIME_PASSWORD_EXPIRATION: Duration = Duration::minutes(30);
-}
+static JWT_ENCODING_KEY: LazyLock<EncodingKey> = LazyLock::new(|| {
+    EncodingKey::from_secret(&crate::JWT_SECRET.to_be_bytes())
+        .expect("JWT_SECRET.to_be_bytes() is never empty")
+});
+
+static JWT_DECODING_KEY: LazyLock<DecodingKey> = LazyLock::new(|| {
+    DecodingKey::from_secret(&crate::JWT_SECRET.to_be_bytes())
+        .expect("JWT_SECRET.to_be_bytes() is never empty")
+});
+
+pub const ACCESS_TOKEN_EXPIRATION: Duration = Duration::hours(3);
+pub const REFRESH_TOKEN_EXPIRATION: Duration = Duration::weeks(1);
+pub const EMAIL_CONFIRMATION_TOKEN_EXPIRATION: Duration = Duration::hours(24);
+pub const ONE_TIME_PASSWORD_EXPIRATION: Duration = Duration::minutes(30);
 
 /// Struct received by the /login request.
 #[derive(Deserialize)]
@@ -242,7 +243,7 @@ async fn create_refresh_token_cookie(
 ) -> Result<RefreshTokenCookie, Error> {
     let uuid = Uuid::new_v4();
     let current_utc = Utc::now();
-    let expiry = current_utc + *REFRESH_TOKEN_EXPIRATION;
+    let expiry = current_utc + REFRESH_TOKEN_EXPIRATION;
 
     let new_refresh_token = RefreshToken {
         uuid,
@@ -308,7 +309,7 @@ fn create_login_response_struct(
     preferences: Option<UserPreferences>,
     refresh_token: String,
 ) -> Result<LoginResponse, Error> {
-    let expiration_period = *ACCESS_TOKEN_EXPIRATION;
+    let expiration_period = ACCESS_TOKEN_EXPIRATION;
     let expiration_secs = expiration_period.num_seconds();
     let expiration = Utc::now()
         .checked_add_signed(expiration_period)
@@ -415,7 +416,7 @@ async fn refresh_user_login_data(
             .map_err(|_| Error::BadRequestError(String::from("Invalid refresh token")))?;
         let current_utc = Utc::now();
 
-        let expiry = current_utc + *REFRESH_TOKEN_EXPIRATION;
+        let expiry = current_utc + REFRESH_TOKEN_EXPIRATION;
         let new_token = Uuid::new_v4();
 
         let updated_token = diesel::update(refresh_token::table)
@@ -782,7 +783,7 @@ async fn check_username(user_name: &str) -> Result<CheckUsernameResponse, Error>
 
 async fn prepare_email_confirmation_token(user_pk: i64) -> Result<EmailConfirmationToken, Error> {
     let current_utc = Utc::now();
-    let expiry = current_utc + *EMAIL_CONFIRMATION_TOKEN_EXPIRATION;
+    let expiry = current_utc + EMAIL_CONFIRMATION_TOKEN_EXPIRATION;
     let mut connection = acquire_db_connection().await?;
     diesel::insert_into(email_confirmation_token::table)
         .values(&EmailConfirmationToken {
@@ -1122,7 +1123,7 @@ pub async fn send_password_reset_handler(
         let hashed_password = hash(&password, DEFAULT_COST).map_err(|_| Error::EncryptionError)?;
 
         let current_utc = Utc::now();
-        let expiry = current_utc + *ONE_TIME_PASSWORD_EXPIRATION;
+        let expiry = current_utc + ONE_TIME_PASSWORD_EXPIRATION;
 
         let otp = OneTimePassword {
             password: hashed_password,

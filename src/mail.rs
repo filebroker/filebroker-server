@@ -1,4 +1,4 @@
-use std::{fs, io, num::NonZeroU32};
+use std::{fs, io, num::NonZeroU32, sync::LazyLock};
 
 use governor::{
     Quota, RateLimiter,
@@ -6,7 +6,6 @@ use governor::{
     middleware::NoOpMiddleware,
     state::{InMemoryState, NotKeyed},
 };
-use lazy_static::lazy_static;
 use lettre::{
     Address, Message, SmtpTransport, Transport,
     message::{DkimConfig, DkimSigningAlgorithm, DkimSigningKey, Mailbox, header::ContentType},
@@ -18,45 +17,69 @@ use tera::Tera;
 use crate::model::User;
 use crate::server::get_host_url;
 
-lazy_static! {
-    pub static ref MAIL_WORKER_POOL: ThreadPool = rusty_pool::Builder::new()
+pub static MAIL_WORKER_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
+    rusty_pool::Builder::new()
         .name(String::from("mail_worker_pool"))
         .core_size(2)
         .max_size(8)
-        .build();
-    pub static ref DKIM_KEY_PATH: Option<String> = std::env::var("FILEBROKER_DKIM_KEY_PATH").ok();
-    pub static ref DKIM_SELECTOR: Option<String> = std::env::var("FILEBROKER_DKIM_SELECTOR").ok();
-    pub static ref DKIM_DOMAIN: Option<String> = std::env::var("FILEBROKER_DKIM_DOMAIN").ok();
-    pub static ref MAIL_SENDER_NAME: String =
-        std::env::var("FILEBROKER_MAIL_SENDER_NAME").unwrap_or_else(|_| String::from("filebroker"));
-    pub static ref MAIL_SENDER_ADDRESS: Option<Address> =
-        std::env::var("FILEBROKER_MAIL_SENDER_ADDRESS")
-            .map(|address| address
+        .build()
+});
+
+pub static DKIM_KEY_PATH: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_DKIM_KEY_PATH").ok());
+pub static DKIM_SELECTOR: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_DKIM_SELECTOR").ok());
+pub static DKIM_DOMAIN: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_DKIM_DOMAIN").ok());
+
+pub static MAIL_SENDER_NAME: LazyLock<String> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_MAIL_SENDER_NAME").unwrap_or_else(|_| String::from("filebroker"))
+});
+
+pub static MAIL_SENDER_ADDRESS: LazyLock<Option<Address>> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_MAIL_SENDER_ADDRESS")
+        .map(|address| {
+            address
                 .parse()
-                .expect("FILEBROKER_MAIL_SENDER_ADDRESS is invalid"))
-            .ok();
-    pub static ref SMTP_HOST: Option<String> = std::env::var("FILEBROKER_SMTP_HOST").ok();
-    pub static ref SMTP_USER: Option<String> = std::env::var("FILEBROKER_SMTP_USER").ok();
-    pub static ref SMTP_PASSWORD: Option<String> = std::env::var("FILEBROKER_SMTP_PASSWORD").ok();
-    pub static ref DKIM_KEY: Option<Result<String, io::Error>> =
-        (*DKIM_KEY_PATH).as_ref().map(fs::read_to_string);
-    pub static ref TEMPLATES: Tera = {
-        let mut tera = Tera::new();
-        tera.load_from_glob("templates/*.html")
-            .unwrap_or_else(|e| panic!("Could not load tera templates: '{e}'"));
-        tera
-    };
-    pub static ref MAILS_PER_HOUR_LIMIT: u32 = std::env::var("FILEBROKER_MAILS_PER_HOUR_LIMIT")
-        .map(|limit| limit
-            .parse()
-            .expect("FILEBROKER_MAILS_PER_HOUR_LIMIT invalid"))
-        .unwrap_or(120);
-    pub static ref RATE_LIMITER: RateLimiter<NotKeyed, InMemoryState, DefaultClock, NoOpMiddleware> =
-        RateLimiter::direct(Quota::per_hour(
-            NonZeroU32::new(*MAILS_PER_HOUR_LIMIT)
+                .expect("FILEBROKER_MAIL_SENDER_ADDRESS is invalid")
+        })
+        .ok()
+});
+
+pub static SMTP_HOST: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_SMTP_HOST").ok());
+pub static SMTP_USER: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_SMTP_USER").ok());
+pub static SMTP_PASSWORD: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_SMTP_PASSWORD").ok());
+
+pub static DKIM_KEY: LazyLock<Option<Result<String, io::Error>>> =
+    LazyLock::new(|| DKIM_KEY_PATH.as_ref().map(fs::read_to_string));
+
+pub static TEMPLATES: LazyLock<Tera> = LazyLock::new(|| {
+    let mut tera = Tera::new();
+    tera.load_from_glob("templates/*.html")
+        .unwrap_or_else(|e| panic!("Could not load tera templates: '{e}'"));
+    tera
+});
+
+pub static MAILS_PER_HOUR_LIMIT: LazyLock<u32> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_MAILS_PER_HOUR_LIMIT")
+        .map(|limit| {
+            limit
+                .parse()
                 .expect("FILEBROKER_MAILS_PER_HOUR_LIMIT invalid")
-        ));
-}
+        })
+        .unwrap_or(120)
+});
+
+pub static RATE_LIMITER: LazyLock<
+    RateLimiter<NotKeyed, InMemoryState, DefaultClock, NoOpMiddleware>,
+> = LazyLock::new(|| {
+    RateLimiter::direct(Quota::per_hour(
+        NonZeroU32::new(*MAILS_PER_HOUR_LIMIT).expect("FILEBROKER_MAILS_PER_HOUR_LIMIT invalid"),
+    ))
+});
 
 pub fn mail_enabled() -> bool {
     !(MAIL_SENDER_ADDRESS.is_none()

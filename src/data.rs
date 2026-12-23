@@ -20,13 +20,12 @@ use chrono::Utc;
 use diesel::QueryDsl;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use futures::{Stream, TryStreamExt};
-use lazy_static::lazy_static;
 use mime::Mime;
 use mpart_async::server::MultipartStream;
 use ring::digest;
 use s3::{Bucket, Region, creds::Credentials};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use validator::Validate;
@@ -37,14 +36,14 @@ pub mod encode;
 pub mod s3utils;
 pub mod up;
 
-lazy_static! {
-    pub static ref PRESIGNED_GET_EXPIRATION_SECS: u32 =
-        std::env::var("FILEBROKER_PRESIGNED_GET_EXPIRATION_SECS")
-            .map(|v| v
-                .parse::<u32>()
-                .expect("FILEBROKER_PRESIGNED_GET_EXPIRATION_SECS is not a valid u32"))
-            .unwrap_or(28800);// 8 hours
-}
+pub static PRESIGNED_GET_EXPIRATION_SECS: LazyLock<u32> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_PRESIGNED_GET_EXPIRATION_SECS")
+        .map(|v| {
+            v.parse::<u32>()
+                .expect("FILEBROKER_PRESIGNED_GET_EXPIRATION_SECS is not a valid u32")
+        })
+        .unwrap_or(28800) // 8 hours
+});
 
 #[derive(Serialize)]
 pub struct UploadResponse {

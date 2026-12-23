@@ -1,15 +1,13 @@
-use std::net::IpAddr;
+use std::{net::IpAddr, sync::LazyLock};
 
-use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 
-lazy_static! {
-    pub static ref CAPTCHA_SITE_KEY: Option<String> =
-        std::env::var("FILEBROKER_CAPTCHA_SITE_KEY").ok();
-    pub static ref CAPTCHA_SECRET: Option<String> = std::env::var("FILEBROKER_CAPTCHA_SECRET").ok();
-}
+pub static CAPTCHA_SITE_KEY: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_CAPTCHA_SITE_KEY").ok());
+pub static CAPTCHA_SECRET: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_CAPTCHA_SECRET").ok());
 
 #[derive(Serialize)]
 pub struct CaptchaRequest {

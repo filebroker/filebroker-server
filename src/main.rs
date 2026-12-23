@@ -15,10 +15,9 @@ use diesel_async::{
 use dotenvy::dotenv;
 use error::{Error, TransactionRuntimeError};
 use futures::{FutureExt, future::BoxFuture};
-use lazy_static::lazy_static;
 use std::{
     str::FromStr,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, LazyLock, atomic::AtomicBool},
     thread::JoinHandle,
     time::Duration,
 };
@@ -46,74 +45,97 @@ mod util;
 
 pub type DbConnection = Object<AsyncPgConnection>;
 
-lazy_static! {
-    pub static ref DATABASE_URL: String = std::env::var("FILEBROKER_DATABASE_URL").expect(
-        "Missing environment variable FILEBROKER_DATABASE_URL must be set to connect to postgres"
-    );
-    pub static ref PG_ENABLE_SSL: bool = std::env::var("FILEBROKER_PG_ENABLE_SSL")
-        .map(|val| val
-            .parse::<bool>()
-            .expect("FILEBROKER_PG_ENABLE_SSL is not a valid boolean"))
-        .unwrap_or_default();
-    pub static ref MAX_DB_CONNECTIONS: usize = std::env::var("FILEBROKER_MAX_DB_CONNECTIONS")
+pub static DATABASE_URL: LazyLock<String> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_DATABASE_URL").expect(
+        "Missing environment variable FILEBROKER_DATABASE_URL must be set to connect to postgres",
+    )
+});
+
+pub static PG_ENABLE_SSL: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_PG_ENABLE_SSL")
+        .map(|val| {
+            val.parse::<bool>()
+                .expect("FILEBROKER_PG_ENABLE_SSL is not a valid boolean")
+        })
+        .unwrap_or_default()
+});
+
+pub static MAX_DB_CONNECTIONS: LazyLock<usize> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_MAX_DB_CONNECTIONS")
         .unwrap_or_else(|_| String::from("25"))
         .parse::<usize>()
-        .expect("FILEBROKER_MAX_DB_CONNECTIONS is not a valid usize");
-    pub static ref CONNECTION_POOL: Pool<AsyncPgConnection> = {
-        let database_connection_manager = if *PG_ENABLE_SSL {
-            let mut config = ManagerConfig::default();
-            config.custom_setup = Box::new(establish_pg_ssl_connection);
-            AsyncDieselConnectionManager::<AsyncPgConnection>::new_with_config(
-                DATABASE_URL.clone(),
-                config,
-            )
-        } else {
-            AsyncDieselConnectionManager::<AsyncPgConnection>::new(DATABASE_URL.clone())
-        };
-        Pool::builder(database_connection_manager)
-            .max_size(*MAX_DB_CONNECTIONS)
-            .build()
-            .expect("Failed to initialise connection pool")
+        .expect("FILEBROKER_MAX_DB_CONNECTIONS is not a valid usize")
+});
+
+pub static CONNECTION_POOL: LazyLock<Pool<AsyncPgConnection>> = LazyLock::new(|| {
+    let database_connection_manager = if *PG_ENABLE_SSL {
+        let mut config = ManagerConfig::default();
+        config.custom_setup = Box::new(establish_pg_ssl_connection);
+        AsyncDieselConnectionManager::<AsyncPgConnection>::new_with_config(
+            DATABASE_URL.clone(),
+            config,
+        )
+    } else {
+        AsyncDieselConnectionManager::<AsyncPgConnection>::new(DATABASE_URL.clone())
     };
-    pub static ref JWT_SECRET: u64 = {
-        let secret_str = std::env::var("FILEBROKER_JWT_SECRET")
-            .expect("Missing environment variable FILEBROKER_JWT_SECRET must be set to generate JWT tokens.");
-        u64::from_str(&secret_str).expect("FILEBROKER_JWT_SECRET var is not a valid u64 value")
-    };
-    pub static ref PORT: u16 = {
-        let port_str = std::env::var("FILEBROKER_API_PORT")
-            .expect("Missing environment variable FILEBROKER_API_PORT must be set.");
-        u16::from_str(&port_str).expect("FILEBROKER_API_PORT var is not a valid u16 value")
-    };
-    pub static ref CERT_PATH: Option<String> = std::env::var("FILEBROKER_CERT_PATH").ok();
-    pub static ref KEY_PATH: Option<String> = std::env::var("FILEBROKER_KEY_PATH").ok();
-    pub static ref API_BASE_URL: Url = std::env::var("FILEBROKER_API_BASE_URL")
+    Pool::builder(database_connection_manager)
+        .max_size(*MAX_DB_CONNECTIONS)
+        .build()
+        .expect("Failed to initialise connection pool")
+});
+
+pub static JWT_SECRET: LazyLock<u64> = LazyLock::new(|| {
+    let secret_str = std::env::var("FILEBROKER_JWT_SECRET").expect(
+        "Missing environment variable FILEBROKER_JWT_SECRET must be set to generate JWT tokens.",
+    );
+    u64::from_str(&secret_str).expect("FILEBROKER_JWT_SECRET var is not a valid u64 value")
+});
+
+pub static PORT: LazyLock<u16> = LazyLock::new(|| {
+    let port_str = std::env::var("FILEBROKER_API_PORT")
+        .expect("Missing environment variable FILEBROKER_API_PORT must be set.");
+    u16::from_str(&port_str).expect("FILEBROKER_API_PORT var is not a valid u16 value")
+});
+
+pub static CERT_PATH: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_CERT_PATH").ok());
+pub static KEY_PATH: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_KEY_PATH").ok());
+
+pub static API_BASE_URL: LazyLock<Url> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_API_BASE_URL")
         .map(|url| Url::parse(&url).expect("FILEBROKER_API_BASE_URL is not valid"))
         .unwrap_or_else(|_| {
             let protocol = if CERT_PATH.is_some() { "https" } else { "http" };
 
             Url::parse(&format!("{protocol}://localhost:{}/", *PORT)).unwrap()
-        });
-    pub static ref CONCURRENT_VIDEO_TRANSCODE_LIMIT: Option<usize> =
-        std::env::var("FILEBROKER_CONCURRENT_VIDEO_TRANSCODE_LIMIT")
-            .map(|v| v
-                .parse::<usize>()
-                .expect("FILEBROKER_CONCURRENT_VIDEO_TRANSCODE_LIMIT is not a valid usize"))
-            .ok();
-    pub static ref HOST_BASE_PATH: Option<String> = std::env::var("FILEBROKER_HOST_BASE_PATH").ok();
-    pub static ref PG_SSL_CERT_PATH: Option<String> =
-        std::env::var("FILEBROKER_PG_SSL_CERT_PATH").ok();
-    pub static ref HTTP_SHUTDOWN_TIMEOUT: Duration = {
-        std::env::var("FILEBROKER_HTTP_SHUTDOWN_TIMEOUT_SECONDS")
-            .map(|val| {
-                Duration::from_secs(
-                    u64::from_str(&val)
-                        .expect("FILEBROKER_HTTP_SHUTDOWN_TIMEOUT_SECONDS must be a valid u64"),
-                )
-            })
-            .unwrap_or_else(|_| Duration::from_secs(30 * 60))
-    };
-}
+        })
+});
+
+pub static CONCURRENT_VIDEO_TRANSCODE_LIMIT: LazyLock<Option<usize>> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_CONCURRENT_VIDEO_TRANSCODE_LIMIT")
+        .map(|v| {
+            v.parse::<usize>()
+                .expect("FILEBROKER_CONCURRENT_VIDEO_TRANSCODE_LIMIT is not a valid usize")
+        })
+        .ok()
+});
+
+pub static HOST_BASE_PATH: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_HOST_BASE_PATH").ok());
+pub static PG_SSL_CERT_PATH: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::var("FILEBROKER_PG_SSL_CERT_PATH").ok());
+
+pub static HTTP_SHUTDOWN_TIMEOUT: LazyLock<Duration> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_HTTP_SHUTDOWN_TIMEOUT_SECONDS")
+        .map(|val| {
+            Duration::from_secs(
+                u64::from_str(&val)
+                    .expect("FILEBROKER_HTTP_SHUTDOWN_TIMEOUT_SECONDS must be a valid u64"),
+            )
+        })
+        .unwrap_or_else(|_| Duration::from_secs(30 * 60))
+});
 
 #[cfg(feature = "auto_migration")]
 pub const MIGRATIONS: EmbeddedMigrations = embed_migrations!();
@@ -134,14 +156,14 @@ fn main() {
     dotenv().ok();
 
     // initialise certain lazy statics on startup
-    lazy_static::initialize(&CONNECTION_POOL);
-    lazy_static::initialize(&JWT_SECRET);
-    lazy_static::initialize(&PORT);
-    lazy_static::initialize(&API_BASE_URL);
-    lazy_static::initialize(&CONCURRENT_VIDEO_TRANSCODE_LIMIT);
-    lazy_static::initialize(&mail::TEMPLATES);
-    lazy_static::initialize(&mail::MAILS_PER_HOUR_LIMIT);
-    lazy_static::initialize(&mail::RATE_LIMITER);
+    LazyLock::force(&CONNECTION_POOL);
+    LazyLock::force(&JWT_SECRET);
+    LazyLock::force(&PORT);
+    LazyLock::force(&API_BASE_URL);
+    LazyLock::force(&CONCURRENT_VIDEO_TRANSCODE_LIMIT);
+    LazyLock::force(&mail::TEMPLATES);
+    LazyLock::force(&mail::MAILS_PER_HOUR_LIMIT);
+    LazyLock::force(&mail::RATE_LIMITER);
 
     setup_logger();
 

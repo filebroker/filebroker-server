@@ -7,10 +7,9 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use itertools::Itertools;
-use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::{cmp, collections::HashMap, str::FromStr};
+use std::{cmp, collections::HashMap, str::FromStr, sync::LazyLock};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use validator::Validate;
 use warp::{Rejection, Reply};
@@ -119,17 +118,22 @@ use crate::query::compiler::CompiledQuery;
 use crate::tag::TagUsage;
 pub(crate) use load_and_report_missing_pks;
 
-lazy_static! {
-    pub static ref EXPENSIVE_SEARCH_LIMIT: usize = (*MAX_DB_CONNECTIONS / 10).clamp(1, 4);
-    pub static ref SEARCH_LIMIT: usize = (*MAX_DB_CONNECTIONS * 2 / 3).max(1);
-    pub static ref EXPENSIVE_SEARCH_SEMAPHORE: Semaphore = Semaphore::new(*EXPENSIVE_SEARCH_LIMIT);
-    pub static ref SEARCH_SEMAPHORE: Semaphore = Semaphore::new(*SEARCH_LIMIT);
-    pub static ref ENABLE_TAG_CACHE: bool = std::env::var("FILEBROKER_ENABLE_TAG_CACHE")
-        .map(|val| val
-            .parse::<bool>()
-            .expect("FILEBROKER_ENABLE_TAG_CACHE is not a valid boolean"))
-        .unwrap_or(true);
-}
+pub static EXPENSIVE_SEARCH_LIMIT: LazyLock<usize> =
+    LazyLock::new(|| (*MAX_DB_CONNECTIONS / 10).clamp(1, 4));
+pub static SEARCH_LIMIT: LazyLock<usize> = LazyLock::new(|| (*MAX_DB_CONNECTIONS * 2 / 3).max(1));
+
+pub static EXPENSIVE_SEARCH_SEMAPHORE: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(*EXPENSIVE_SEARCH_LIMIT));
+pub static SEARCH_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(*SEARCH_LIMIT));
+
+pub static ENABLE_TAG_CACHE: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_ENABLE_TAG_CACHE")
+        .map(|val| {
+            val.parse::<bool>()
+                .expect("FILEBROKER_ENABLE_TAG_CACHE is not a valid boolean")
+        })
+        .unwrap_or(true)
+});
 
 #[derive(Default, Deserialize, Validate)]
 pub struct QueryParametersFilter {

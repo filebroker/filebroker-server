@@ -8,8 +8,7 @@ use crate::tag;
 use crate::tag::cache::{CachedTag, PopulationEstimates, TagCacheSnapshot, fuzzy_word_count};
 use downcast_rs::{Downcast, impl_downcast};
 use itertools::Itertools;
-use lazy_static::lazy_static;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Debug,
@@ -492,13 +491,13 @@ impl Visitor for SemanticAnalysisVisitor {
                 .node_type
                 .downcast_mut::<StringLiteralNode>();
 
-            lazy_static! {
-                static ref SQL_INTERVAL_REGEX: regex::Regex =
-                    regex::Regex::new(r#"^((\d{1,8}):)?([0-5]?\d):([0-5]?\d)$"#)
-                        .expect("Failed to compile SQL_INTERVAL_REGEX");
-                static ref MM_SS_REGEX: regex::Regex =
-                    regex::Regex::new(r#"^(\d+):(\d+)$"#).expect("Failed to compile MM_SS_REGEX");
-            }
+            static SQL_INTERVAL_REGEX: LazyLock<regex::Regex> = LazyLock::new(|| {
+                regex::Regex::new(r#"^((\d{1,8}):)?([0-5]?\d):([0-5]?\d)$"#)
+                    .expect("Failed to compile SQL_INTERVAL_REGEX")
+            });
+            static MM_SS_REGEX: LazyLock<regex::Regex> = LazyLock::new(|| {
+                regex::Regex::new(r#"^(\d+):(\d+)$"#).expect("Failed to compile MM_SS_REGEX")
+            });
 
             if let Some(string_literal) = string_literal {
                 let is_sql_interval_regex = SQL_INTERVAL_REGEX.is_match(&string_literal.val);

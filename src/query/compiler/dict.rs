@@ -3,10 +3,14 @@ use super::{
     ast::{AttributeNode, ExpressionNode, Node, QueryBuilderVisitor, StringLiteralNode},
 };
 use crate::query::compiler::ast::{ExpressionDependency, VariableNode, sanitize_string_literal};
-use lazy_static::lazy_static;
 use regex::Regex;
 use std::collections::HashSet;
-use std::{collections::HashMap, fmt, str::FromStr, sync::Arc};
+use std::{
+    collections::HashMap,
+    fmt,
+    str::FromStr,
+    sync::{Arc, LazyLock},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -107,10 +111,8 @@ impl FromStr for Scope {
             "tag_auto_match_post" => Ok(Self::TagAutoMatchPost),
             "tag_auto_match_collection" => Ok(Self::TagAutoMatchCollection),
             _ => {
-                lazy_static! {
-                    static ref COLLECTION_ITEM_REGEX: Regex =
-                        Regex::new(r"^collection_item_(\d+)$").unwrap();
-                }
+                static COLLECTION_ITEM_REGEX: LazyLock<Regex> =
+                    LazyLock::new(|| Regex::new(r"^collection_item_(\d+)$").unwrap());
 
                 if let Some(captures) = COLLECTION_ITEM_REGEX.captures(s) {
                     let collection_pk = captures
@@ -215,13 +217,13 @@ impl Scope {
     }
 }
 
-lazy_static! {
-    pub static ref GLOBAL_FUNCTIONS: HashMap<&'static str, Arc<Function>> = HashMap::from([
+pub static GLOBAL_FUNCTIONS: LazyLock<HashMap<&str, Arc<Function>>> = LazyLock::new(|| {
+    HashMap::from([
         (
             "find_user",
             Arc::new(Function {
                 params: vec![Parameter {
-                    parameter_type: ParameterType::Object(Type::String)
+                    parameter_type: ParameterType::Object(Type::String),
                 }],
                 return_type: Type::Number,
                 intrinsic_dependencies: HashSet::new(),
@@ -237,20 +239,27 @@ lazy_static! {
                         location,
                         log,
                     )
-                }
-            })
+                },
+            }),
         ),
         (
             "delimited_string_contains",
             Arc::new(Function {
-                params: vec![Parameter {
-                    parameter_type: ParameterType::Attribute(Type::String)
-                }, Parameter {
-                    parameter_type: ParameterType::Object(Type::String)
-                }],
+                params: vec![
+                    Parameter {
+                        parameter_type: ParameterType::Attribute(Type::String),
+                    },
+                    Parameter {
+                        parameter_type: ParameterType::Object(Type::String),
+                    },
+                ],
                 return_type: Type::Boolean,
                 intrinsic_dependencies: HashSet::new(),
-                accept_arguments: |params: &[Parameter], arguments: &[Box<Node<dyn ExpressionNode>>], scope: &Scope, location: Location, log: &mut Log| {
+                accept_arguments: |params: &[Parameter],
+                                   arguments: &[Box<Node<dyn ExpressionNode>>],
+                                   scope: &Scope,
+                                   location: Location,
+                                   log: &mut Log| {
                     accept_arguments(params, arguments, scope, location, log);
                     if arguments.len() >= 2 {
                         let argument = &arguments[1].node_type;
@@ -275,9 +284,13 @@ lazy_static! {
                 },
                 write_expression_fn: |visitor, args, scope, _location, log| {
                     if args.len() >= 2 {
-                        let variable_value = if let Some(variable_node) = args[1].node_type.downcast_ref::<VariableNode>() {
+                        let variable_value = if let Some(variable_node) =
+                            args[1].node_type.downcast_ref::<VariableNode>()
+                        {
                             let identifier: &str = &variable_node.identifier;
-                            let value = scope.get_variables().get(identifier).and_then(|var| (var.get_value_plain_fn)(&visitor.query_parameters.variables));
+                            let value = scope.get_variables().get(identifier).and_then(|var| {
+                                (var.get_value_plain_fn)(&visitor.query_parameters.variables)
+                            });
                             if value.is_none() {
                                 // variable is undefined and cannot match, fast return FALSE
                                 visitor.write_buff("FALSE");
@@ -289,7 +302,9 @@ lazy_static! {
                         };
                         let value = if let Some(value) = variable_value {
                             sanitize_string_literal(&value)
-                        } else if let Some(string_literal) = args[1].node_type.downcast_ref::<StringLiteralNode>() {
+                        } else if let Some(string_literal) =
+                            args[1].node_type.downcast_ref::<StringLiteralNode>()
+                        {
                             sanitize_string_literal(&string_literal.val)
                         } else {
                             visitor.write_buff("FALSE");
@@ -314,139 +329,146 @@ lazy_static! {
                         visitor.write_buff(")");
                     }
                 },
-            })
-        )
-    ]);
-    pub static ref POST_FUNCTIONS: HashMap<&'static str, Arc<Function>> = {
-        let mut functions = GLOBAL_FUNCTIONS.clone();
-        functions.insert(
-            "shared_with_group",
-            Arc::new(Function {
-                params: vec![Parameter {
-                    parameter_type: ParameterType::Object(Type::Number),
-                }],
-                return_type: Type::Boolean,
-                intrinsic_dependencies: HashSet::from([ExpressionDependency::SharedWithGroup]),
-                accept_arguments,
-                write_expression_fn: |visitor, args, scope, _location, log| {
-                    visitor.write_buff("EXISTS(SELECT * FROM post_group_access WHERE fk_post = post.pk AND fk_granted_group = ");
-                    if !args.is_empty() {
-                        args[0].accept(visitor, scope, log);
-                    } else {
-                        visitor.write_buff("NULL");
-                    }
-                    visitor.write_buff(")");
-                },
-            })
-        );
-        functions
-    };
-    pub static ref COLLECTION_FUNCTIONS: HashMap<&'static str, Arc<Function>> = {
-        let mut functions = GLOBAL_FUNCTIONS.clone();
-        functions.insert(
-            "shared_with_group",
-            Arc::new(Function {
-                params: vec![Parameter {
-                    parameter_type: ParameterType::Object(Type::Number),
-                }],
-                return_type: Type::Boolean,
-                intrinsic_dependencies: HashSet::from([ExpressionDependency::SharedWithGroup]),
-                accept_arguments,
-                write_expression_fn: |visitor, args, scope, _location, log| {
-                    visitor.write_buff("EXISTS(SELECT * FROM post_collection_group_access WHERE fk_post_collection = post_collection.pk AND fk_granted_group = ");
-                    if !args.is_empty() {
-                        args[0].accept(visitor, scope, log);
-                    } else {
-                        visitor.write_buff("NULL");
-                    }
-                    visitor.write_buff(")");
-                },
-            })
-        );
-        functions
-    };
-}
+            }),
+        ),
+    ])
+});
 
-lazy_static! {
-    pub static ref GLOBAL_MODIFIERS: HashMap<&'static str, Arc<Modifier>> = HashMap::from([
+pub static POST_FUNCTIONS: LazyLock<HashMap<&str, Arc<Function>>> = LazyLock::new(|| {
+    let mut functions = GLOBAL_FUNCTIONS.clone();
+    functions.insert(
+        "shared_with_group",
+        Arc::new(Function {
+            params: vec![Parameter {
+                parameter_type: ParameterType::Object(Type::Number),
+            }],
+            return_type: Type::Boolean,
+            intrinsic_dependencies: HashSet::from([ExpressionDependency::SharedWithGroup]),
+            accept_arguments,
+            write_expression_fn: |visitor, args, scope, _location, log| {
+                visitor.write_buff("EXISTS(SELECT * FROM post_group_access WHERE fk_post = post.pk AND fk_granted_group = ");
+                if !args.is_empty() {
+                    args[0].accept(visitor, scope, log);
+                } else {
+                    visitor.write_buff("NULL");
+                }
+                visitor.write_buff(")");
+            },
+        })
+    );
+    functions
+});
+
+pub static COLLECTION_FUNCTIONS: LazyLock<HashMap<&str, Arc<Function>>> = LazyLock::new(|| {
+    let mut functions = GLOBAL_FUNCTIONS.clone();
+    functions.insert(
+        "shared_with_group",
+        Arc::new(Function {
+            params: vec![Parameter {
+                parameter_type: ParameterType::Object(Type::Number),
+            }],
+            return_type: Type::Boolean,
+            intrinsic_dependencies: HashSet::from([ExpressionDependency::SharedWithGroup]),
+            accept_arguments,
+            write_expression_fn: |visitor, args, scope, _location, log| {
+                visitor.write_buff("EXISTS(SELECT * FROM post_collection_group_access WHERE fk_post_collection = post_collection.pk AND fk_granted_group = ");
+                if !args.is_empty() {
+                    args[0].accept(visitor, scope, log);
+                } else {
+                    visitor.write_buff("NULL");
+                }
+                visitor.write_buff(")");
+            },
+        })
+    );
+    functions
+});
+
+pub static GLOBAL_MODIFIERS: LazyLock<HashMap<&str, Arc<Modifier>>> = LazyLock::new(|| {
+    HashMap::from([
         (
             "limit",
             Arc::new(Modifier {
                 params: vec![Parameter {
-                    parameter_type: ParameterType::Object(Type::Number)
+                    parameter_type: ParameterType::Object(Type::Number),
                 }],
                 accept_arguments,
-                visit_query_builder: |visitor, arguments, scope, log, _| visitor
-                    .visit_limit_modifier(arguments, scope, log)
-            })
+                visit_query_builder: |visitor, arguments, scope, log, _| {
+                    visitor.visit_limit_modifier(arguments, scope, log)
+                },
+            }),
         ),
         (
             "sort",
             Arc::new(Modifier {
                 params: vec![
                     Parameter {
-                        parameter_type: ParameterType::Object(Type::Any)
+                        parameter_type: ParameterType::Object(Type::Any),
                     },
                     Parameter {
-                        parameter_type: ParameterType::Object(Type::String)
-                    }
+                        parameter_type: ParameterType::Object(Type::String),
+                    },
                 ],
                 accept_arguments: accept_sort_modifier_arguments,
-                visit_query_builder: |visitor, arguments, scope, log, location| visitor
-                    .visit_sort_modifier(arguments, scope, log, location)
-            })
+                visit_query_builder: |visitor, arguments, scope, log, location| {
+                    visitor.visit_sort_modifier(arguments, scope, log, location)
+                },
+            }),
         ),
         (
             "shuffle",
             Arc::new(Modifier {
                 params: vec![],
                 accept_arguments,
-                visit_query_builder: |visitor, _, _, _, _| visitor.query_parameters.shuffle = true
-            })
-        )
-    ]);
-}
+                visit_query_builder: |visitor, _, _, _, _| visitor.query_parameters.shuffle = true,
+            }),
+        ),
+    ])
+});
 
-lazy_static! {
-    pub static ref GLOBAL_VARIABLES: HashMap<&'static str, Arc<Variable>> = HashMap::from([
+pub static GLOBAL_VARIABLES: LazyLock<HashMap<&str, Arc<Variable>>> = LazyLock::new(|| {
+    HashMap::from([
         (
             "self",
             Arc::new(Variable {
                 return_type: Type::Number,
                 get_value_plain_fn: |vars| vars.get("current_user_key").cloned(),
-                get_expression_fn: |vars| vars
-                    .get("current_user_key")
-                    .cloned()
-                    .unwrap_or_else(|| String::from("NULL"))
-            })
+                get_expression_fn: |vars| {
+                    vars.get("current_user_key")
+                        .cloned()
+                        .unwrap_or_else(|| String::from("NULL"))
+                },
+            }),
         ),
         (
             "now",
             Arc::new(Variable {
                 return_type: Type::DateTime,
                 get_value_plain_fn: |vars| vars.get("current_utc_timestamp").cloned(),
-                get_expression_fn: |vars| vars
-                    .get("current_utc_timestamp")
-                    .map(|s| format!("'{s}'"))
-                    .unwrap_or_else(|| String::from("NULL"))
-            })
+                get_expression_fn: |vars| {
+                    vars.get("current_utc_timestamp")
+                        .map(|s| format!("'{s}'"))
+                        .unwrap_or_else(|| String::from("NULL"))
+                },
+            }),
         ),
         (
             "now_date",
             Arc::new(Variable {
                 return_type: Type::Date,
                 get_value_plain_fn: |vars| vars.get("current_utc_date").cloned(),
-                get_expression_fn: |vars| vars
-                    .get("current_utc_date")
-                    .map(|s| format!("'{s}'"))
-                    .unwrap_or_else(|| String::from("NULL"))
-            })
+                get_expression_fn: |vars| {
+                    vars.get("current_utc_date")
+                        .map(|s| format!("'{s}'"))
+                        .unwrap_or_else(|| String::from("NULL"))
+                },
+            }),
         ),
-    ]);
-}
+    ])
+});
 
-lazy_static! {
-    pub static ref POST_ATTRIBUTES: HashMap<&'static str, Arc<Attribute>> = HashMap::from([
+pub static POST_ATTRIBUTES: LazyLock<HashMap<&str, Arc<Attribute>>> = LazyLock::new(|| {
+    HashMap::from([
         (
             "date",
             Arc::new(Attribute {
@@ -456,7 +478,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: false,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "title",
@@ -467,7 +489,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "uploader",
@@ -478,7 +500,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: false,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "description",
@@ -489,7 +511,7 @@ lazy_static! {
                 allow_sorting: false,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "type",
@@ -500,7 +522,7 @@ lazy_static! {
                 allow_sorting: false,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "artist",
@@ -511,7 +533,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: Some(vec!["album", "disc", "track"]),
-            })
+            }),
         ),
         (
             "album",
@@ -522,7 +544,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: Some(vec!["disc", "track"]),
-            })
+            }),
         ),
         (
             "composer",
@@ -533,7 +555,7 @@ lazy_static! {
                 allow_sorting: false,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "genre",
@@ -544,7 +566,7 @@ lazy_static! {
                 allow_sorting: false,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "date_meta",
@@ -555,7 +577,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "duration",
@@ -566,7 +588,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "track",
@@ -577,7 +599,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "disc",
@@ -588,7 +610,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: Some(vec!["track"]),
-            })
+            }),
         ),
         (
             "width",
@@ -599,7 +621,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: Some(vec!["height"]),
-            })
+            }),
         ),
         (
             "height",
@@ -610,7 +632,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: Some(vec!["width"]),
-            })
+            }),
         ),
         (
             "size",
@@ -621,7 +643,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "broker",
@@ -632,10 +654,13 @@ lazy_static! {
                 allow_sorting: false,
                 nullable: false,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
-    ]);
-    pub static ref COLLECTION_ATTRIBUTES: HashMap<&'static str, Arc<Attribute>> = HashMap::from([
+    ])
+});
+
+pub static COLLECTION_ATTRIBUTES: LazyLock<HashMap<&str, Arc<Attribute>>> = LazyLock::new(|| {
+    HashMap::from([
         (
             "date",
             Arc::new(Attribute {
@@ -645,7 +670,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: false,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "title",
@@ -656,7 +681,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "owner",
@@ -667,7 +692,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: false,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "description",
@@ -678,10 +703,13 @@ lazy_static! {
                 allow_sorting: false,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
-        )
-    ]);
-    pub static ref USER_GROUP_ATTRIBUTES: HashMap<&'static str, Arc<Attribute>> = HashMap::from([
+            }),
+        ),
+    ])
+});
+
+pub static USER_GROUP_ATTRIBUTES: LazyLock<HashMap<&str, Arc<Attribute>>> = LazyLock::new(|| {
+    HashMap::from([
         (
             "date",
             Arc::new(Attribute {
@@ -691,7 +719,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: false,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "name",
@@ -702,7 +730,7 @@ lazy_static! {
                 allow_sorting: true,
                 nullable: false,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "owner",
@@ -713,7 +741,7 @@ lazy_static! {
                 allow_sorting: false,
                 nullable: false,
                 secondary_ordering_attributes: None,
-            })
+            }),
         ),
         (
             "description",
@@ -724,10 +752,10 @@ lazy_static! {
                 allow_sorting: false,
                 nullable: true,
                 secondary_ordering_attributes: None,
-            })
-        )
-    ]);
-}
+            }),
+        ),
+    ])
+});
 
 #[derive(Debug, Clone, Copy)]
 pub struct Parameter {

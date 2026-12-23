@@ -7,32 +7,35 @@ pub mod thumb;
 
 use regex::Regex;
 use rusty_pool::ThreadPool;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::LazyLock};
 use tokio::sync::Semaphore;
 
 use crate::{CONCURRENT_VIDEO_TRANSCODE_LIMIT, error::Error};
-use lazy_static::lazy_static;
 
 const NETWORK_IO_TIMEOUT_US: &str = "60000000";
 
-lazy_static! {
-    pub static ref ENCODE_POOL: ThreadPool = rusty_pool::Builder::new()
+pub static ENCODE_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
+    rusty_pool::Builder::new()
         .name(String::from("encode_pool"))
-        .build();
-    pub static ref VIDEO_TRANSCODE_SEMAPHORE: Semaphore = {
-        let limit = CONCURRENT_VIDEO_TRANSCODE_LIMIT.unwrap_or_else(|| {
-            let num_cpus = num_cpus::get();
-            (num_cpus / 2).clamp(1, 8)
-        });
-        log::info!("CONCURRENT_VIDEO_TRANSCODE_LIMIT set to {limit}");
-        Semaphore::new(limit)
-    };
-    pub static ref SUBMITTED_HLS_TRANSCODINGS: parking_lot::Mutex<HashSet<String>> =
-        parking_lot::Mutex::new(HashSet::new());
-    pub static ref EXIF_DATE_FORMAT_REGEX: Regex =
-        Regex::new(r"(\d+):(\d+):(\d+) (\d+):(\d+)(:\d+(?:\.\d+)?)?((?:[+-]\d+:?\d+)|Z)?")
-            .expect("Failed to compile EXIF date format regex");
-}
+        .build()
+});
+
+pub static VIDEO_TRANSCODE_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| {
+    let limit = CONCURRENT_VIDEO_TRANSCODE_LIMIT.unwrap_or_else(|| {
+        let num_cpus = num_cpus::get();
+        (num_cpus / 2).clamp(1, 8)
+    });
+    log::info!("CONCURRENT_VIDEO_TRANSCODE_LIMIT set to {limit}");
+    Semaphore::new(limit)
+});
+
+pub static SUBMITTED_HLS_TRANSCODINGS: LazyLock<parking_lot::Mutex<HashSet<String>>> =
+    LazyLock::new(|| parking_lot::Mutex::new(HashSet::new()));
+
+pub static EXIF_DATE_FORMAT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(\d+):(\d+):(\d+) (\d+):(\d+)(:\d+(?:\.\d+)?)?((?:[+-]\d+:?\d+)|Z)?")
+        .expect("Failed to compile EXIF date format regex")
+});
 
 pub async fn spawn_encode_task_blocking<R: Send + 'static>(
     task: impl FnOnce() -> Result<R, Error> + Send + 'static,

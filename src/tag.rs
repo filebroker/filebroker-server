@@ -6,7 +6,6 @@ use diesel::{
 };
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use itertools::Itertools;
-use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -14,6 +13,7 @@ use std::{
     cmp::{Ordering, Reverse},
     collections::HashMap,
     hash::{Hash, Hasher},
+    sync::LazyLock,
 };
 use validator::ValidationError;
 use warp::{reject::Rejection, reply::Reply};
@@ -638,9 +638,7 @@ pub fn tag_is_valid(tag: &str) -> bool {
     tag.len() <= 50 && !tag.is_empty()
 }
 
-lazy_static! {
-    pub static ref WHITESPACE_REGEX: Regex = Regex::new("\\s+").unwrap();
-}
+pub static WHITESPACE_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new("\\s+").unwrap());
 
 #[inline]
 pub fn sanitize_tag(tag: &str) -> String {

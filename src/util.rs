@@ -1,19 +1,18 @@
 use std::{
     fmt,
     ops::{Deref, DerefMut},
+    sync::LazyLock,
     time::Duration,
 };
 
-use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Deserializer};
 use url::Url;
 
 use crate::{API_BASE_URL, error::Error};
 
-lazy_static! {
-    pub static ref NOT_BLANK_REGEX: Regex = Regex::new(r".*\S.*").expect("Failed to compile regex");
-}
+pub static NOT_BLANK_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r".*\S.*").expect("Failed to compile regex"));
 
 #[derive(Debug, Clone)]
 pub struct FormattedDuration(Duration);

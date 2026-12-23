@@ -3,7 +3,7 @@ pub mod object_tasks;
 pub mod tag_tasks;
 
 use std::sync::{
-    Arc,
+    Arc, LazyLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -20,55 +20,73 @@ use crate::{
     retry_on_serialization_failure, run_serializable_transaction,
     schema::{email_confirmation_token, one_time_password, refresh_token},
 };
-use lazy_static::lazy_static;
 use tokio_util::task::TaskTracker;
 
-lazy_static! {
-    pub static ref TASK_POOL: ThreadPool = {
-        let task_pool_worker_count = std::env::var("FILEBROKER_TASK_POOL_WORKER_COUNT")
-            .map(|s| {
-                s.parse::<usize>()
-                    .expect("FILEBROKER_TASK_POOL_WORKER_COUNT invalid")
-            })
-            .unwrap_or(4);
-        rusty_pool::Builder::new()
-            .core_size(task_pool_worker_count)
-            .max_size(task_pool_worker_count)
-            .name(String::from("task_pool"))
-            .build()
-    };
-    pub static ref RUNNING_TASK_IDS: flurry::HashSet<&'static str> = flurry::HashSet::new();
-    pub static ref DISABLE_GENERATE_MISSING_HLS_STREAMS: bool =
-        std::env::var("FILEBROKER_DISABLE_GENERATE_MISSING_HLS_STREAMS")
-            .map(|s| s
-                .parse::<bool>()
-                .expect("FILEBROKER_DISABLE_GENERATE_MISSING_HLS_STREAMS is invalid"))
-            .unwrap_or(false);
-    pub static ref DISABLE_GENERATE_MISSING_THUMBNAILS: bool =
-        std::env::var("FILEBROKER_DISABLE_GENERATE_MISSING_THUMBNAILS")
-            .map(|s| s
-                .parse::<bool>()
-                .expect("FILEBROKER_DISABLE_GENERATE_MISSING_THUMBNAILS is invalid"))
-            .unwrap_or(false);
-    pub static ref DISABLE_LOAD_MISSING_METADATA: bool =
-        std::env::var("FILEBROKER_DISABLE_LOAD_MISSING_METADATA")
-            .map(|s| s
-                .parse::<bool>()
-                .expect("FILEBROKER_DISABLE_LOAD_MISSING_METADATA is invalid"))
-            .unwrap_or(false);
-    pub static ref IS_SHUTDOWN: AtomicBool = AtomicBool::new(false);
-    pub static ref RECONCILE_QUOTA_GRACE_PERIOD: pg_interval::Interval =
-        std::env::var("FILEBROKER_RECONCILE_QUOTA_GRACE_PERIOD")
-            .map(|s| pg_interval::Interval::from_iso(&s)
-                .expect("FILEBROKER_RECONCILE_QUOTA_GRACE_PERIOD is invalid"))
-            .unwrap_or(pg_interval::Interval::new(0, 30, 0));
-    static ref BACKGROUND_TASK_TRACKER: TaskTracker = TaskTracker::new();
-    pub static ref RECONCILE_TAG_MATCHING_COUNTS_GRACE_PERIOD: pg_interval::Interval =
+pub static TASK_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
+    let task_pool_worker_count = std::env::var("FILEBROKER_TASK_POOL_WORKER_COUNT")
+        .map(|s| {
+            s.parse::<usize>()
+                .expect("FILEBROKER_TASK_POOL_WORKER_COUNT invalid")
+        })
+        .unwrap_or(4);
+    rusty_pool::Builder::new()
+        .core_size(task_pool_worker_count)
+        .max_size(task_pool_worker_count)
+        .name(String::from("task_pool"))
+        .build()
+});
+
+pub static RUNNING_TASK_IDS: LazyLock<flurry::HashSet<&str>> = LazyLock::new(flurry::HashSet::new);
+
+pub static DISABLE_GENERATE_MISSING_HLS_STREAMS: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_DISABLE_GENERATE_MISSING_HLS_STREAMS")
+        .map(|s| {
+            s.parse::<bool>()
+                .expect("FILEBROKER_DISABLE_GENERATE_MISSING_HLS_STREAMS is invalid")
+        })
+        .unwrap_or(false)
+});
+
+pub static DISABLE_GENERATE_MISSING_THUMBNAILS: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_DISABLE_GENERATE_MISSING_THUMBNAILS")
+        .map(|s| {
+            s.parse::<bool>()
+                .expect("FILEBROKER_DISABLE_GENERATE_MISSING_THUMBNAILS is invalid")
+        })
+        .unwrap_or(false)
+});
+
+pub static DISABLE_LOAD_MISSING_METADATA: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_DISABLE_LOAD_MISSING_METADATA")
+        .map(|s| {
+            s.parse::<bool>()
+                .expect("FILEBROKER_DISABLE_LOAD_MISSING_METADATA is invalid")
+        })
+        .unwrap_or(false)
+});
+
+pub static IS_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+pub static RECONCILE_QUOTA_GRACE_PERIOD: LazyLock<pg_interval::Interval> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_RECONCILE_QUOTA_GRACE_PERIOD")
+        .map(|s| {
+            pg_interval::Interval::from_iso(&s)
+                .expect("FILEBROKER_RECONCILE_QUOTA_GRACE_PERIOD is invalid")
+        })
+        .unwrap_or(pg_interval::Interval::new(0, 30, 0))
+});
+
+static BACKGROUND_TASK_TRACKER: LazyLock<TaskTracker> = LazyLock::new(TaskTracker::new);
+
+pub static RECONCILE_TAG_MATCHING_COUNTS_GRACE_PERIOD: LazyLock<pg_interval::Interval> =
+    LazyLock::new(|| {
         std::env::var("FILEBROKER_RECONCILE_TAG_MATCHING_COUNTS_GRACE_PERIOD")
-            .map(|value| pg_interval::Interval::from_iso(&value)
-                .expect("FILEBROKER_RECONCILE_TAG_MATCHING_COUNTS_GRACE_PERIOD is invalid"))
-            .unwrap_or(pg_interval::Interval::new(0, 0, 600_000_000));
-}
+            .map(|value| {
+                pg_interval::Interval::from_iso(&value)
+                    .expect("FILEBROKER_RECONCILE_TAG_MATCHING_COUNTS_GRACE_PERIOD is invalid")
+            })
+            .unwrap_or(pg_interval::Interval::new(0, 0, 600_000_000))
+    });
 
 pub fn submit_task(
     task_id: &'static str,

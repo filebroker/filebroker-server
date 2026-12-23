@@ -1181,7 +1181,6 @@ dependencies = [
  "iso8601",
  "itertools 0.16.0",
  "jsonwebtoken",
- "lazy_static",
  "lettre",
  "log",
  "m3u8-rs",

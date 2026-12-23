@@ -30,7 +30,6 @@ hyper-util = "0.1.22"
 iso8601 = "0.6.6"
 itertools = "0.16.0"
 jsonwebtoken = { version = "12.0.0", features = ["rust_crypto"] }
-lazy_static = "1.5.1"
 lettre = { version = "0.11.26", features = ["dkim"] }
 log = "0.4.35"
 m3u8-rs = "6.0.1"

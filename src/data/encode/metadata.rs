@@ -17,12 +17,12 @@ use diesel::{
     BoolExpressionMethods, ExpressionMethods, NullableExpressionMethods, QueryDsl, sql_types::Text,
 };
 use diesel_async::RunQueryDsl;
-use lazy_static::lazy_static;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value, value::RawValue};
 use std::collections::BTreeMap;
 use std::process::{Command, Stdio};
+use std::sync::LazyLock;
 
 #[derive(Deserialize)]
 struct ExifToolOutput {
@@ -393,12 +393,11 @@ pub async fn load_object_metadata(
     ) -> (Option<i32>, Option<i32>) {
         track_or_disc_number
             .map(|track_number| {
-                lazy_static! {
-                    static ref EXIF_TRACK_NUMBER_REGEX: Regex =
-                        Regex::new(r"^(\d+)\s*of\s*(\d+)$").unwrap();
-                    static ref FFPROBE_TRACK_NUMBER_REGEX: Regex =
-                        Regex::new(r"^(\d+)\s*/\s*(\d+)$").unwrap();
-                }
+                static EXIF_TRACK_NUMBER_REGEX: LazyLock<Regex> =
+                    LazyLock::new(|| Regex::new(r"^(\d+)\s*of\s*(\d+)$").unwrap());
+                static FFPROBE_TRACK_NUMBER_REGEX: LazyLock<Regex> =
+                    LazyLock::new(|| Regex::new(r"^(\d+)\s*/\s*(\d+)$").unwrap());
+
                 if let Ok(num) = track_number.trim().parse::<i32>() {
                     (Some(num), None)
                 } else if let Some(captures) = EXIF_TRACK_NUMBER_REGEX.captures(&track_number) {

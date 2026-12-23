@@ -20,9 +20,11 @@ use diesel::{BelongingToDsl, BoolExpressionMethods, ExpressionMethods, QueryDsl}
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use exec_rs::mutex::MutexAsync;
 use itertools::Itertools;
-use lazy_static::lazy_static;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 use tokio::sync::Semaphore;
 
 const APPLY_AUTO_TAGS_BATCH_SIZE: i64 = 1000;
@@ -112,10 +114,9 @@ pub async fn create_apply_auto_tags_for_collection_task(
         .map_err(Error::from)
 }
 
-lazy_static! {
-    pub static ref APPLY_AUTO_TAGS_SEMAPHORE: Semaphore = Semaphore::new(4);
-    pub static ref APPLY_AUTO_TAGS_SYNC: MutexAsync<ApplyAutoTagsTarget> = MutexAsync::new();
-}
+pub static APPLY_AUTO_TAGS_SEMAPHORE: Semaphore = Semaphore::const_new(4);
+pub static APPLY_AUTO_TAGS_SYNC: LazyLock<MutexAsync<ApplyAutoTagsTarget>> =
+    LazyLock::new(MutexAsync::new);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ApplyAutoTagsTarget {
