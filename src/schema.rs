@@ -690,7 +690,7 @@ diesel::table! {
         fk_user -> Int8,
         action -> UserGroupAuditAction,
         fk_target_user -> Nullable<Int8>,
-        #[max_length = 10]
+        #[max_length = 16]
         invite_code -> Nullable<Varchar>,
         reason -> Nullable<Text>,
         creation_timestamp -> Timestamptz,
@@ -726,7 +726,7 @@ diesel::table! {
 
 diesel::table! {
     user_group_invite (code) {
-        #[max_length = 10]
+        #[max_length = 16]
         code -> Varchar,
         fk_user_group -> Int8,
         fk_create_user -> Int8,

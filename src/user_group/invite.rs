@@ -210,7 +210,7 @@ pub async fn create_user_group_invite_handler(
 
 fn generate_user_group_invite_code() -> String {
     let mut rng = rand::rng();
-    Alphanumeric.sample_string(&mut rng, 10)
+    Alphanumeric.sample_string(&mut rng, 16)
 }
 
 pub async fn redeem_user_group_invite_handler(
