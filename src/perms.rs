@@ -143,6 +143,13 @@ pub fn get_secure_query_condition_string(
 
                     SELECT broker_access.fk_broker
                     FROM broker_access
+                    WHERE broker_access.fk_granted_user = {user_key}
+                      AND broker_access.write
+
+                    UNION
+
+                    SELECT broker_access.fk_broker
+                    FROM broker_access
                     INNER JOIN admin_groups
                         ON admin_groups.pk = broker_access.fk_granted_group
                     WHERE broker_access.write
