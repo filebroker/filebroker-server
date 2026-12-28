@@ -2698,6 +2698,7 @@ mod tests {
             include_full_count: false,
             privileged: true,
             access_filter: AccessFilter::All,
+            share_link: None,
             enable_tag_cache: true,
             get_secure_query_condition: |_, _, _| None,
             encountered_tables: HashSet::new(),

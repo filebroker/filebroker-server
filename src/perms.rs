@@ -16,7 +16,10 @@ use crate::{
         Broker, Post, PostCollection, PostCollectionItem, S3Object, S3ObjectMetadata, User,
         UserGroup, UserPublic,
     },
-    query::QueryParameters,
+    query::{
+        QueryParameters,
+        share_link::{ShareLinkJoined, ShareTarget},
+    },
     schema::{
         self, broker, broker_access, post, post_collection, post_collection_group_access,
         post_collection_item, post_group_access, registered_user, s3_object, s3_object_metadata,
@@ -46,6 +49,24 @@ pub fn get_secure_query_condition_string_post(
         query_parameters,
         ctes,
         Some(("post", "post_s3_object")),
+        None,
+    )
+}
+
+pub fn get_secure_query_condition_string_collection_item(
+    user: Option<&User>,
+    query_parameters: &QueryParameters,
+    ctes: &mut Vec<String>,
+) -> Option<String> {
+    get_secure_query_condition_string(
+        user,
+        query_parameters,
+        ctes,
+        Some(("post", "post_s3_object")),
+        query_parameters
+            .share_link
+            .as_ref()
+            .map(|link| &link.create_user),
     )
 }
 
@@ -54,7 +75,7 @@ pub fn get_secure_query_condition_string_collection(
     query_parameters: &QueryParameters,
     ctes: &mut Vec<String>,
 ) -> Option<String> {
-    get_secure_query_condition_string(user, query_parameters, ctes, None)
+    get_secure_query_condition_string(user, query_parameters, ctes, None, None)
 }
 
 pub fn get_secure_query_condition_string(
@@ -62,14 +83,25 @@ pub fn get_secure_query_condition_string(
     query_parameters: &QueryParameters,
     ctes: &mut Vec<String>,
     broker_access_src_dest: Option<(&str, &str)>,
+    share_link_creator: Option<&User>,
 ) -> Option<String> {
-    if (query_parameters.privileged || user.is_some_and(|user| user.is_admin))
-        && query_parameters.access_filter == AccessFilter::All
+    let base_table_name = query_parameters.base_table_name;
+    let access_filter = query_parameters.access_filter;
+    if access_filter == AccessFilter::Own {
+        return Some(match user {
+            Some(user) => format!("{base_table_name}.fk_create_user = {}", user.pk),
+            None => String::from("FALSE"),
+        });
+    }
+
+    let share_link_creator = share_link_creator.filter(|_| !query_parameters.writable_only);
+    if ((query_parameters.privileged || user.is_some_and(|user| user.is_admin))
+        && access_filter == AccessFilter::All)
+        || share_link_creator.is_some_and(|creator| creator.is_admin)
     {
         return None;
     }
 
-    let base_table_name = query_parameters.base_table_name;
     let public_edit_condition = if query_parameters.writable_only {
         format!("{base_table_name}.public_edit")
     } else {
@@ -81,53 +113,60 @@ pub fn get_secure_query_condition_string(
         String::from("TRUE")
     };
 
-    let Some(user) = user else {
-        return if query_parameters.access_filter == AccessFilter::All {
-            Some(format!(
-                "({base_table_name}.public AND {public_edit_condition})"
-            ))
-        } else {
-            Some(String::from("FALSE"))
-        };
+    // public posts also count as shared when accessed through a collection share link
+    let public_condition = if access_filter == AccessFilter::All || share_link_creator.is_some() {
+        format!("({base_table_name}.public AND {public_edit_condition})")
+    } else {
+        String::from("FALSE")
     };
 
-    let user_key = user.pk;
-
-    if query_parameters.access_filter == AccessFilter::Own {
-        return Some(format!("{base_table_name}.fk_create_user = {user_key}"));
-    }
+    // both ownership and group membership are additive for collection share links
+    let user_condition = match (user, share_link_creator) {
+        (Some(user), Some(creator)) if user.pk != creator.pk => {
+            format!("IN ({}, {})", user.pk, creator.pk)
+        }
+        (Some(user), _) | (None, Some(user)) => format!("= {}", user.pk),
+        (None, None) => return Some(public_condition),
+    };
 
     ctes.push(format!(
         r#"member_groups AS (
             SELECT user_group.pk
             FROM user_group
-            WHERE user_group.fk_owner = {user_key}
+            WHERE user_group.fk_owner {user_condition}
 
             UNION
 
             SELECT user_group_membership.fk_group
             FROM user_group_membership
-            WHERE user_group_membership.fk_user = {user_key}
+            WHERE user_group_membership.fk_user {user_condition}
                 AND NOT user_group_membership.revoked
         )"#
     ));
 
-    // If AccessFilter = All, also include posts uploaded to brokers where the user is admin
+    // for post collection share links: AccessFilter::Shared includes all items accessible to share creator, as they count as shared through the link,
+    // but only includes additional items visible to the current user if they match the access filter;
+    // therefore, exclude current user pk from broker access lookup for AccessFilter::Shared
+    let broker_user_condition = if access_filter == AccessFilter::All {
+        Some(user_condition.clone())
+    } else {
+        share_link_creator.map(|creator| format!("= {}", creator.pk))
+    };
     let broker_admin_condition = if let Some((broker_access_base_table, broker_access_target_table)) =
         broker_access_src_dest
-        && query_parameters.access_filter == AccessFilter::All
+        && let Some(broker_user_condition) = broker_user_condition
     {
         ctes.push(format!(
             r#"admin_groups AS (
                     SELECT user_group.pk
                     FROM user_group
-                    WHERE user_group.fk_owner = {user_key}
+                    WHERE user_group.fk_owner {broker_user_condition}
 
                     UNION
 
                     SELECT user_group_membership.fk_group
                     FROM user_group_membership
-                    WHERE user_group_membership.fk_user = {user_key}
+                    WHERE user_group_membership.fk_user {broker_user_condition}
                     AND NOT user_group_membership.revoked
                     AND user_group_membership.administrator
                 )"#
@@ -137,13 +176,13 @@ pub fn get_secure_query_condition_string(
             r#"writable_brokers AS (
                     SELECT broker.pk
                     FROM broker
-                    WHERE broker.fk_owner = {user_key}
+                    WHERE broker.fk_owner {broker_user_condition}
 
                     UNION
 
                     SELECT broker_access.fk_broker
                     FROM broker_access
-                    WHERE broker_access.fk_granted_user = {user_key}
+                    WHERE broker_access.fk_granted_user {broker_user_condition}
                       AND broker_access.write
 
                     UNION
@@ -188,16 +227,10 @@ pub fn get_secure_query_condition_string(
         String::from("FALSE")
     };
 
-    let public_cond = if query_parameters.access_filter == AccessFilter::All {
-        format!("({base_table_name}.public AND {public_edit_condition})")
-    } else {
-        String::from("FALSE")
-    };
-
     Some(format!(
         r#"(
-            {base_table_name}.fk_create_user = {user_key}
-            OR {public_cond}
+            {base_table_name}.fk_create_user {user_condition}
+            OR {public_condition}
             OR {broker_admin_condition}
             OR EXISTS (
                 SELECT *
@@ -335,6 +368,45 @@ macro_rules! get_broker_access_condition {
 use crate::query::AccessFilter;
 pub(crate) use get_broker_access_condition;
 
+macro_rules! get_post_read_condition {
+    ($user_pk:expr, $broker:expr) => {
+        post::fk_create_user
+            .nullable()
+            .eq($user_pk)
+            .or(post::public)
+            .or(exists(post_group_access::table.filter(
+                get_group_access_condition!(
+                    post_group_access::fk_post,
+                    post::pk,
+                    $user_pk,
+                    post_group_access
+                ),
+            )))
+            .or($broker.eq_any(
+                broker::table
+                    .select(broker::pk)
+                    .filter(get_broker_write_condition!($user_pk)),
+            ))
+    };
+}
+
+macro_rules! get_post_collection_read_condition {
+    ($user_pk:expr) => {
+        post_collection::fk_create_user
+            .nullable()
+            .eq($user_pk)
+            .or(post_collection::public)
+            .or(exists(post_collection_group_access::table.filter(
+                get_group_access_condition!(
+                    post_collection_group_access::fk_post_collection,
+                    post_collection::pk,
+                    $user_pk,
+                    post_collection_group_access
+                ),
+            )))
+    };
+}
+
 pub struct PostJoined {
     pub post: Post,
     pub create_user: UserPublic,
@@ -356,6 +428,79 @@ pub struct PostCollectionItemJoined {
     pub added_by: UserPublic,
     pub post: PostJoined,
     pub post_collection: PostCollectionJoined,
+}
+
+pub(crate) async fn check_share_target_access(
+    target: ShareTarget,
+    user: &User,
+    connection: &mut AsyncPgConnection,
+) -> Result<(), Error> {
+    if user.is_banned {
+        return Err(Error::UserBannedError);
+    }
+    let user_pk = Some(user.pk);
+    let (pk, allowed) = match target {
+        ShareTarget::Post(pk) => {
+            let readable = post::table
+                .inner_join(s3_object::table)
+                .filter(post::pk.eq(pk))
+                .filter(
+                    user.is_admin
+                        .into_sql::<Bool>()
+                        .or(get_post_read_condition!(&user_pk, s3_object::fk_broker)),
+                );
+
+            (
+                pk,
+                diesel::select(exists(readable))
+                    .get_result::<bool>(connection)
+                    .await?,
+            )
+        }
+        ShareTarget::Collection(pk) => {
+            let readable = post_collection::table
+                .filter(post_collection::pk.eq(pk))
+                .filter(
+                    user.is_admin
+                        .into_sql::<Bool>()
+                        .or(get_post_collection_read_condition!(&user_pk)),
+                );
+
+            (
+                pk,
+                diesel::select(exists(readable))
+                    .get_result::<bool>(connection)
+                    .await?,
+            )
+        }
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(Error::InaccessibleObjectError(pk))
+    }
+}
+
+pub(crate) async fn filter_posts_readable_in_collection(
+    connection: &mut AsyncPgConnection,
+    user: &User,
+    post_collection_pk: i64,
+    post_pks: &[i64],
+) -> Result<Vec<i64>, Error> {
+    let user_pk = Some(user.pk);
+    Ok(post_collection_item::table
+        .inner_join(post::table.inner_join(s3_object::table))
+        .select(post_collection_item::fk_post)
+        .filter(post_collection_item::fk_post_collection.eq(post_collection_pk))
+        .filter(post_collection_item::fk_post.eq_any(post_pks))
+        .filter(
+            user.is_admin
+                .into_sql::<Bool>()
+                .or(get_post_read_condition!(&user_pk, s3_object::fk_broker)),
+        )
+        .distinct()
+        .load(connection)
+        .await?)
 }
 
 pub async fn load_post_secured(
@@ -386,23 +531,7 @@ pub async fn load_post_secured(
                 user.map(|u| u.is_admin)
                     .unwrap_or(false)
                     .into_sql::<Bool>()
-                    .or(post::fk_create_user
-                        .nullable()
-                        .eq(&user_pk)
-                        .or(post::public)
-                        .or(exists(post_group_access::table.filter(
-                            get_group_access_condition!(
-                                post_group_access::fk_post,
-                                post::pk,
-                                &user_pk,
-                                post_group_access
-                            ),
-                        )))
-                        .or(s3_object::fk_broker.eq_any(
-                            broker::table
-                                .select(broker::pk)
-                                .filter(get_broker_write_condition!(&user_pk)),
-                        ))),
+                    .or(get_post_read_condition!(&user_pk, s3_object::fk_broker)),
             ),
         )
         .get_result::<(
@@ -431,8 +560,13 @@ pub async fn load_post_collection_item_secured(
     post_collection_item_pk: i64,
     connection: &mut AsyncPgConnection,
     user: Option<&User>,
+    share_link: Option<&ShareLinkJoined>,
 ) -> Result<PostCollectionItemJoined, Error> {
     let user_pk = user.map(|u| u.pk);
+    let creator = share_link
+        .filter(|link| link.is_for_collection(post_collection_pk))
+        .map(|link| &link.create_user);
+    let creator_pk = creator.map(|u| u.pk);
     let (
         added_by_user,
         post_create_user,
@@ -500,43 +634,25 @@ pub async fn load_post_collection_item_secured(
                 .eq(post_collection_item_pk)
                 .and(post_collection::pk.eq(post_collection_pk))
                 .and(
-                    user.map(|u| u.is_admin)
-                        .unwrap_or(false)
+                    (user.is_some_and(|u| u.is_admin) || creator.is_some_and(|u| u.is_admin))
                         .into_sql::<Bool>()
-                        .or(post::fk_create_user
-                            .nullable()
-                            .eq(&user_pk)
-                            .or(post::public)
-                            .or(exists(post_group_access::table.filter(
-                                get_group_access_condition!(
-                                    post_group_access::fk_post,
-                                    post::pk,
-                                    &user_pk,
-                                    post_group_access
-                                ),
-                            )))
-                            .or(post_s3_object.field(s3_object::fk_broker).eq_any(
-                                broker::table
-                                    .select(broker::pk)
-                                    .filter(get_broker_write_condition!(&user_pk)),
+                        .or(get_post_read_condition!(
+                            &user_pk,
+                            post_s3_object.field(s3_object::fk_broker)
+                        ))
+                        .or(creator
+                            .is_some()
+                            .into_sql::<Bool>()
+                            .and(get_post_read_condition!(
+                                &creator_pk,
+                                post_s3_object.field(s3_object::fk_broker)
                             ))),
                 )
                 .and(
-                    user.map(|u| u.is_admin)
-                        .unwrap_or(false)
+                    // resolve_share_link already verified the creator's collection access.
+                    (user.is_some_and(|u| u.is_admin) || creator.is_some())
                         .into_sql::<Bool>()
-                        .or(post_collection::fk_create_user
-                            .nullable()
-                            .eq(&user_pk)
-                            .or(post_collection::public)
-                            .or(exists(post_collection_group_access::table.filter(
-                                get_group_access_condition!(
-                                    post_collection_group_access::fk_post_collection,
-                                    post_collection::pk,
-                                    &user_pk,
-                                    post_collection_group_access
-                                ),
-                            )))),
+                        .or(get_post_collection_read_condition!(&user_pk)),
                 ),
         )
         .get_result::<(
@@ -581,6 +697,15 @@ pub async fn load_posts_secured(
     connection: &mut AsyncPgConnection,
     user: Option<&User>,
 ) -> Result<Vec<PostJoined>, Error> {
+    load_posts_secured_with_share_link(post_pks, connection, user, &[]).await
+}
+
+pub(crate) async fn load_posts_secured_with_share_link(
+    post_pks: &[i64],
+    connection: &mut AsyncPgConnection,
+    user: Option<&User>,
+    shared_pks: &[i64],
+) -> Result<Vec<PostJoined>, Error> {
     let user_pk = user.map(|u| u.pk);
     let (create_user, edit_user, post_object_broker) = diesel::alias!(
         schema::registered_user as create_user,
@@ -604,23 +729,8 @@ pub async fn load_posts_secured(
                 user.map(|u| u.is_admin)
                     .unwrap_or(false)
                     .into_sql::<Bool>()
-                    .or(post::fk_create_user
-                        .nullable()
-                        .eq(&user_pk)
-                        .or(post::public)
-                        .or(exists(post_group_access::table.filter(
-                            get_group_access_condition!(
-                                post_group_access::fk_post,
-                                post::pk,
-                                &user_pk,
-                                post_group_access
-                            ),
-                        )))
-                        .or(s3_object::fk_broker.eq_any(
-                            broker::table
-                                .select(broker::pk)
-                                .filter(get_broker_write_condition!(&user_pk)),
-                        ))),
+                    .or(post::pk.eq_any(shared_pks))
+                    .or(get_post_read_condition!(&user_pk, s3_object::fk_broker)),
             ),
         )
         .load::<(
@@ -680,18 +790,7 @@ pub async fn load_post_collection_secured(
                 user.map(|u| u.is_admin)
                     .unwrap_or(false)
                     .into_sql::<Bool>()
-                    .or(post_collection::fk_create_user
-                        .nullable()
-                        .eq(&user_pk)
-                        .or(post_collection::public)
-                        .or(exists(post_collection_group_access::table.filter(
-                            get_group_access_condition!(
-                                post_collection_group_access::fk_post_collection,
-                                post_collection::pk,
-                                &user_pk,
-                                post_collection_group_access
-                            ),
-                        )))),
+                    .or(get_post_collection_read_condition!(&user_pk)),
             ),
         )
         .get_result::<(PostCollection, UserPublic, Option<S3Object>, UserPublic)>(connection)
@@ -736,23 +835,7 @@ pub async fn load_s3_object_posts(
                 user.map(|u| u.is_admin)
                     .unwrap_or(false)
                     .into_sql::<Bool>()
-                    .or(post::fk_create_user
-                        .nullable()
-                        .eq(user_pk)
-                        .or(post::public)
-                        .or(exists(post_group_access::table.filter(
-                            get_group_access_condition!(
-                                post_group_access::fk_post,
-                                post::pk,
-                                user_pk,
-                                post_group_access
-                            ),
-                        )))
-                        .or(s3_object::fk_broker.eq_any(
-                            broker::table
-                                .select(broker::pk)
-                                .filter(get_broker_write_condition!(&user_pk)),
-                        ))),
+                    .or(get_post_read_condition!(&user_pk, s3_object::fk_broker)),
             ),
         )
         .load::<(Post, UserPublic, S3Object, S3ObjectMetadata, UserPublic)>(connection)

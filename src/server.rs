@@ -1,7 +1,7 @@
 use crate::broker::update::GetBrokerAuditLogsParams;
 use crate::broker::{GetBrokerAccessParams, GetBrokersParams};
 use crate::post::history::HistoryPaginationQueryParams;
-use crate::query::QueryParametersFilter;
+use crate::query::{QueryParametersFilter, share_link};
 use crate::tag::GetTagsFilter;
 use crate::user_group::history::AuditPaginationQueryParams;
 use crate::user_group::invite::{GetCurrentUserGroupInvitesParams, GetUserGroupInvitesParams};
@@ -275,6 +275,35 @@ pub fn build_warp_filter() -> impl Filter<Extract = (impl Reply,), Error = warp:
         .and(warp::query::<QueryParametersFilter>())
         .and_then(query::search_handler);
 
+    let create_share_link_route = warp::path("create-share-link")
+        .and(warp::path::end())
+        .and(warp::post())
+        .and(warp::body::json())
+        .and(auth::with_user())
+        .and_then(share_link::create_share_link_handler);
+
+    let get_share_links_route = warp::path("get-share-links")
+        .and(warp::path::end())
+        .and(warp::get())
+        .and(warp::query::<share_link::GetShareLinksParams>())
+        .and(auth::with_user())
+        .and_then(share_link::get_share_links_handler);
+
+    let edit_share_link_route = warp::path("edit-share-link")
+        .and(warp::patch())
+        .and(warp::path::param())
+        .and(warp::path::end())
+        .and(warp::body::json())
+        .and(auth::with_user())
+        .and_then(share_link::edit_share_link_handler);
+
+    let revoke_share_link_route = warp::path("revoke-share-link")
+        .and(warp::post())
+        .and(warp::path::param())
+        .and(warp::path::end())
+        .and(auth::with_user())
+        .and_then(share_link::revoke_share_link_handler);
+
     let get_post_route = warp::path("get-post")
         .and(warp::get())
         .and(auth::with_user_optional())
@@ -291,6 +320,7 @@ pub fn build_warp_filter() -> impl Filter<Extract = (impl Reply,), Error = warp:
         .and(warp::get())
         .and(auth::with_user_optional())
         .and(warp::path::param())
+        .and(warp::query::<share_link::ShareLinkParams>())
         .and_then(query::get_posts_handler);
 
     let upload_route = warp::path("upload")
@@ -411,6 +441,7 @@ pub fn build_warp_filter() -> impl Filter<Extract = (impl Reply,), Error = warp:
         .and(warp::get())
         .and(auth::with_user_optional())
         .and(warp::path::param())
+        .and(warp::query::<share_link::ShareLinkParams>())
         .and_then(query::get_post_collection_handler);
 
     let edit_post_collection_route = warp::path("edit-collection")
@@ -819,6 +850,11 @@ pub fn build_warp_filter() -> impl Filter<Extract = (impl Reply,), Error = warp:
         .or(edit_stored_constriction_route)
         .or(delete_stored_constriction_route);
 
+    let share_link_routes = create_share_link_route
+        .or(get_share_links_route)
+        .or(edit_share_link_route)
+        .or(revoke_share_link_route);
+
     let post_routes = create_post_route
         .or(get_post_route)
         .or(get_posts_route)
@@ -896,6 +932,7 @@ pub fn build_warp_filter() -> impl Filter<Extract = (impl Reply,), Error = warp:
         .or(auth_routes.boxed())
         .or(user_routes.boxed())
         .or(query_routes.boxed())
+        .or(share_link_routes.boxed())
         .or(post_routes.boxed())
         .or(post_collection_routes.boxed())
         .or(tag_routes.boxed())
