@@ -25,12 +25,12 @@ use crate::{
         S3ObjectMetadata, User, UserPublic,
     },
     perms,
-    query::{self, AccessFilter, PostCollectionDetailed, PostDetailed, report_missing_pks},
+    query::{self, AccessFilter, PostCollectionDetailed, PostDetailed},
     run_retryable_transaction, run_serializable_transaction,
     schema::{
         self, post, post_collection, post_collection_group_access, post_collection_item,
         post_collection_tag, post_group_access, post_tag, registered_user, s3_object,
-        s3_object_metadata, user_group,
+        s3_object_metadata,
     },
     tag::validate_tags,
     util::{NOT_BLANK_REGEX, dedup_vec_optional},
@@ -79,12 +79,6 @@ pub async fn create_post_handler(
         create_post_request.is_public.unwrap_or(false),
         create_post_request.public_edit.unwrap_or(false),
     )?;
-
-    if let Some(ref group_access) = create_post_request.group_access
-        && !group_access.is_empty()
-    {
-        report_inaccessible_groups(group_access, &user, &mut connection).await?;
-    }
 
     // run as repeatable read transaction and retry serialisation errors when a concurrent transaction
     // deletes or creates relevant tags
@@ -145,8 +139,7 @@ pub async fn create_post_handler(
             if let Some(ref group_access) = create_post_request.group_access
                 && !group_access.is_empty()
             {
-                let group_pks = group_access.iter().map(|g| g.group_pk).collect::<Vec<_>>();
-                report_missing_pks!(user_group, &group_pks, connection)??;
+                report_inaccessible_groups(group_access, &user, connection).await?;
                 let now = Utc::now();
                 let post_group_access = group_access
                     .iter()
@@ -282,12 +275,6 @@ pub async fn create_post_collection_handler(
         request.public_edit.unwrap_or(false),
     )?;
 
-    if let Some(ref group_access) = request.group_access
-        && !group_access.is_empty()
-    {
-        report_inaccessible_groups(group_access, &user, &mut connection).await?;
-    }
-
     let (post_collection_detailed, apply_auto_tags_task) =
         run_retryable_transaction(&mut connection, async |connection| {
             let set_tags = handle_entered_and_selected_tags(
@@ -329,8 +316,7 @@ pub async fn create_post_collection_handler(
             if let Some(ref group_access) = request.group_access
                 && !group_access.is_empty()
             {
-                let group_pks = group_access.iter().map(|g| g.group_pk).collect::<Vec<_>>();
-                report_missing_pks!(user_group, &group_pks, connection)??;
+                report_inaccessible_groups(group_access, &user, connection).await?;
                 let now = Utc::now();
                 let post_collection_group_access = group_access
                     .iter()
