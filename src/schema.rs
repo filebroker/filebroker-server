@@ -532,6 +532,20 @@ diesel::table! {
 }
 
 diesel::table! {
+    share_link (pk) {
+        pk -> Int8,
+        #[max_length = 32]
+        token -> Varchar,
+        fk_post -> Nullable<Int8>,
+        fk_post_collection -> Nullable<Int8>,
+        fk_create_user -> Int8,
+        creation_timestamp -> Timestamptz,
+        expiration_timestamp -> Nullable<Timestamptz>,
+        revoked -> Bool,
+    }
+}
+
+diesel::table! {
     use diesel::sql_types::*;
     use super::sql_types::StoredQueryScope;
 
@@ -834,6 +848,9 @@ diesel::joinable!(reconcile_tag_matching_counts_task -> tag (fk_tag));
 diesel::joinable!(refresh_token -> registered_user (fk_user));
 diesel::joinable!(s3_object -> broker (fk_broker));
 diesel::joinable!(s3_object_metadata -> s3_object (object_key));
+diesel::joinable!(share_link -> post (fk_post));
+diesel::joinable!(share_link -> post_collection (fk_post_collection));
+diesel::joinable!(share_link -> registered_user (fk_create_user));
 diesel::joinable!(stored_constriction -> registered_user (fk_user));
 diesel::joinable!(stored_query -> registered_user (fk_user));
 diesel::joinable!(tag -> tag_category (tag_category));
@@ -889,6 +906,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     registered_user,
     s3_object,
     s3_object_metadata,
+    share_link,
     stored_constriction,
     stored_query,
     tag,

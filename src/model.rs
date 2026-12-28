@@ -2248,3 +2248,30 @@ pub struct NewStoredConstriction {
     pub name: String,
     pub condition: String,
 }
+
+#[derive(Associations, Clone, Identifiable, Queryable, Serialize)]
+#[diesel(belongs_to(Post, foreign_key = fk_post))]
+#[diesel(belongs_to(PostCollection, foreign_key = fk_post_collection))]
+#[diesel(belongs_to(User, foreign_key = fk_create_user))]
+#[diesel(table_name = share_link)]
+#[diesel(primary_key(pk))]
+pub struct ShareLink {
+    pub pk: i64,
+    pub token: String,
+    pub fk_post: Option<i64>,
+    pub fk_post_collection: Option<i64>,
+    pub fk_create_user: i64,
+    pub creation_timestamp: DateTime<Utc>,
+    pub expiration_timestamp: Option<DateTime<Utc>>,
+    pub revoked: bool,
+}
+
+#[derive(Insertable)]
+#[diesel(table_name = share_link)]
+pub struct NewShareLink {
+    pub token: String,
+    pub fk_post: Option<i64>,
+    pub fk_post_collection: Option<i64>,
+    pub fk_create_user: i64,
+    pub expiration_timestamp: Option<DateTime<Utc>>,
+}

@@ -269,7 +269,7 @@ pub fn compile_sql(
     })
 }
 
-fn build_sql_string(
+pub(super) fn build_sql_string(
     mut ctes: Vec<String>,
     mut where_expressions: Vec<String>,
     mut query_parameters: QueryParameters,
@@ -591,7 +591,7 @@ pub fn compile_ast(
     Ok(ast)
 }
 
-fn compile_expressions(
+pub(super) fn compile_expressions(
     query: Option<String>,
     query_parameters: &mut QueryParameters,
     scope: &Scope,

@@ -27,6 +27,7 @@ use crate::{
     model::{PostQueryObject, PostWindowQueryObject, S3Object, Tag, User},
     perms::{self, PostJoined},
     post::{self, PostGroupAccessDetailed},
+    run_repeatable_read_transaction,
     schema::tag,
 };
 
@@ -44,6 +45,7 @@ use self::{
 };
 
 pub mod compiler;
+pub mod share_link;
 pub mod stored;
 
 const DEFAULT_LIMIT_STR: &str = "50";
@@ -114,7 +116,9 @@ macro_rules! load_and_report_missing_pks {
 }
 
 use crate::data::{PRESIGNED_GET_EXPIRATION_SECS, create_bucket};
+use crate::error::TransactionRuntimeError;
 use crate::query::compiler::CompiledQuery;
+use crate::query::share_link::{ShareLinkJoined, ShareLinkParams};
 use crate::tag::TagUsage;
 pub(crate) use load_and_report_missing_pks;
 
@@ -135,7 +139,7 @@ pub static ENABLE_TAG_CACHE: LazyLock<bool> = LazyLock::new(|| {
         .unwrap_or(true)
 });
 
-#[derive(Default, Deserialize, Validate)]
+#[derive(Clone, Default, Deserialize, Validate)]
 pub struct QueryParametersFilter {
     #[validate(range(min = 1, max = 100))]
     pub limit: Option<u32>,
@@ -144,6 +148,7 @@ pub struct QueryParametersFilter {
     #[validate(length(min = 0, max = 1024))]
     pub query: Option<String>,
     pub include_window: Option<bool>,
+    pub share_token: Option<String>,
     pub shuffle: Option<bool>,
     pub writable_only: Option<bool>,
     #[validate(length(max = 1024))]
@@ -165,6 +170,7 @@ pub enum AccessFilter {
     Own,
 }
 
+#[derive(Clone)]
 pub struct QueryParameters {
     pub pagination: Option<QueryBuilderPagination>,
     pub ordering: Vec<Ordering>,
@@ -181,6 +187,7 @@ pub struct QueryParameters {
     pub include_full_count: bool,
     pub privileged: bool,
     pub access_filter: AccessFilter,
+    pub share_link: Option<ShareLinkJoined>,
     pub enable_tag_cache: bool,
     pub get_secure_query_condition:
         fn(Option<&User>, &QueryParameters, &mut Vec<String>) -> Option<String>,
@@ -217,6 +224,7 @@ pub struct Ordering {
     pub table: &'static str,
 }
 
+#[derive(Clone)]
 pub struct JoinStatement {
     pub statement: String,
     pub table_alias: &'static str,
@@ -241,6 +249,26 @@ pub struct SearchResult {
     pub collection_items: Option<Vec<PostCollectionItemQueryObject>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_groups: Option<Vec<UserGroupQueryObject>>,
+}
+
+fn json_no_store(value: &impl Serialize) -> warp::reply::Response {
+    warp::reply::with_header(
+        warp::reply::json(value),
+        "Cache-Control",
+        "private, no-store",
+    )
+    .into_response()
+}
+
+// Preserve serialization failures so TransactionRuntimeError can retry the transaction.
+fn map_query_error(error: diesel::result::Error) -> Error {
+    match error {
+        diesel::result::Error::DatabaseError(
+            diesel::result::DatabaseErrorKind::SerializationFailure,
+            _,
+        ) => Error::from(error),
+        _ => Error::QueryError(error.to_string()),
+    }
 }
 
 pub async fn search_handler(
@@ -281,8 +309,48 @@ pub async fn search_handler(
     let query_parameters = prepare_query_parameters(&query_parameters_filter, &user, &scope)?;
     let max_limit = query_parameters.pagination.as_ref().map(|p| p.max_limit);
 
-    if user.is_none() && query_parameters.access_filter != AccessFilter::All {
+    let collection_link = match (&scope, query_parameters_filter.share_token.as_deref()) {
+        (Scope::CollectionItem { collection_pk }, Some(token)) => Some((*collection_pk, token)),
+        _ => None,
+    };
+    if user.is_none()
+        && query_parameters.access_filter != AccessFilter::All
+        && !(query_parameters.access_filter == AccessFilter::Shared && collection_link.is_some())
+    {
         return Err(warp::reject::custom(Error::MissingAuthHeaderError));
+    }
+
+    if let Some((collection_pk, token)) = collection_link {
+        let mut params = query_parameters;
+        let query = query_parameters_filter.query;
+        let (ctes, conditions, expensive) =
+            compiler::compile_expressions(query.clone(), &mut params, &scope)?;
+        let (_search_permit, _expensive_permit) = acquire_search_semaphore(expensive).await?;
+        let mut connection = acquire_db_connection().await?;
+        let result = run_repeatable_read_transaction(&mut connection, async |connection| {
+            let mut params = params;
+            params.share_link = share_link::resolve_share_link(token, connection)
+                .await?
+                .filter(|link| link.is_for_collection(collection_pk));
+            if user.is_none()
+                && params.access_filter == AccessFilter::Shared
+                && params.share_link.is_none()
+            {
+                return Err(Error::MissingAuthHeaderError.into());
+            }
+            let sql = compiler::build_sql_string(ctes, conditions, params, &user)?;
+            get_search_result::<PostCollectionItemQueryObject>(
+                query.unwrap_or_default(),
+                sql,
+                max_limit,
+                expensive,
+                connection,
+            )
+            .await
+            .map_err(TransactionRuntimeError::from)
+        })
+        .await?;
+        return Ok(json_no_store(&result));
     }
 
     let CompiledQuery {
@@ -343,7 +411,7 @@ pub async fn search_handler(
         }
     }?;
 
-    Ok(warp::reply::json(&search_result))
+    Ok(warp::reply::json(&search_result).into_response())
 }
 
 async fn acquire_search_semaphore<'a>(
@@ -415,6 +483,7 @@ pub struct PostCollectionItemInformation {
 pub async fn get_posts_handler(
     user: Option<User>,
     pk_string: String,
+    params: ShareLinkParams,
 ) -> Result<impl Reply, Rejection> {
     let mut pks = pk_string
         .split(',')
@@ -436,7 +505,21 @@ pub async fn get_posts_handler(
     }
 
     let mut connection = acquire_db_connection().await?;
-    let posts = perms::load_posts_secured(&pks, &mut connection, user.as_ref()).await?;
+
+    let posts = if let Some(token) = params.share_token.as_deref() {
+        run_repeatable_read_transaction(&mut connection, async |connection| {
+            let shared_pks = match share_link::resolve_share_link(token, connection).await? {
+                Some(link) => link.get_granted_post_pks(&pks, connection).await?,
+                None => Vec::new(),
+            };
+            perms::load_posts_secured_with_share_link(&pks, connection, user.as_ref(), &shared_pks)
+                .await
+                .map_err(TransactionRuntimeError::from)
+        })
+        .await?
+    } else {
+        perms::load_posts_secured(&pks, &mut connection, user.as_ref()).await?
+    };
     let posts_editable = perms::filter_posts_editable(&mut connection, user.as_ref(), &pks).await?;
     let posts_deletable =
         perms::filter_posts_deletable(&mut connection, user.as_ref(), &pks).await?;
@@ -480,22 +563,33 @@ pub async fn get_posts_handler(
         })
         .collect::<Vec<_>>();
 
-    Ok(warp::reply::json(&posts_detailed))
+    Ok(if params.share_token.is_some() {
+        json_no_store(&posts_detailed)
+    } else {
+        warp::reply::json(&posts_detailed).into_response()
+    })
 }
 
-pub async fn get_post_handler(
-    user: Option<User>,
+async fn load_post_with_window(
+    connection: &mut AsyncPgConnection,
+    user: &Option<User>,
     outer_pk: i64,
     inner_pk: Option<i64>,
     query_parameters_filter: QueryParametersFilter,
-) -> Result<impl Reply, Rejection> {
-    query_parameters_filter.validate().map_err(|e| {
-        Error::InvalidRequestInputError(format!("Validation failed for QueryParametersFilter: {e}"))
-    })?;
-
-    let mut connection = acquire_db_connection().await?;
-
+    share_link: Option<ShareLinkJoined>,
+) -> Result<
+    (
+        PostJoined,
+        Option<PostCollectionItemInformation>,
+        Option<PostWindowObject>,
+        Option<PostWindowObject>,
+    ),
+    Error,
+> {
+    let mut collection_link = None;
+    let mut include_window = query_parameters_filter.include_window.unwrap_or(false);
     let (scope, post, post_collection_item) = if let Some(inner_pk) = inner_pk {
+        collection_link = share_link.filter(|link| link.is_for_collection(outer_pk));
         let PostCollectionItemJoined {
             post_collection_item,
             added_by,
@@ -504,8 +598,9 @@ pub async fn get_post_handler(
         } = perms::load_post_collection_item_secured(
             outer_pk,
             inner_pk,
-            &mut connection,
+            connection,
             user.as_ref(),
+            collection_link.as_ref(),
         )
         .await?;
         (
@@ -533,50 +628,52 @@ pub async fn get_post_handler(
             }),
         )
     } else {
+        let post_read_user = match share_link {
+            Some(link) => {
+                if link.is_for_post(outer_pk) {
+                    include_window = false;
+                }
+                link.get_post_read_user(outer_pk, connection).await?
+            }
+            None => None,
+        };
+        let reader = post_read_user.as_ref().or(user.as_ref());
         (
             Scope::Post,
-            perms::load_post_secured(outer_pk, &mut connection, user.as_ref()).await?,
+            perms::load_post_secured(outer_pk, connection, reader).await?,
             None,
         )
     };
 
-    let PostJoined {
-        post,
-        create_user,
-        s3_object,
-        s3_object_metadata,
-        broker,
-        edit_user,
-    } = post;
-
-    let include_window = query_parameters_filter.include_window.unwrap_or(false);
     let (prev_post, next_post) = if include_window {
         let page = query_parameters_filter.page;
-        let query_parameters = prepare_query_parameters(&query_parameters_filter, &user, &scope)?;
+        let mut query_parameters =
+            prepare_query_parameters(&query_parameters_filter, user, &scope)?;
+        query_parameters.share_link = collection_link;
         let max_limit = query_parameters.pagination.as_ref().map(|p| p.max_limit);
         let sql_query = compiler::compile_window_query(
             post_collection_item
                 .as_ref()
                 .map(|item| item.pk)
-                .unwrap_or(post.pk),
+                .unwrap_or(post.post.pk),
             query_parameters_filter.query,
             query_parameters,
             &scope,
-            &user,
+            user,
         )?;
         let result = diesel::sql_query(sql_query)
-            .get_result::<PostWindowQueryObject>(&mut connection)
+            .get_result::<PostWindowQueryObject>(connection)
             .await
             .optional()
-            .map_err(|e| Error::QueryError(e.to_string()))?;
+            .map_err(map_query_error)?;
 
         if let Some(result) = result {
             let limit = result.evaluated_limit;
             if let Some(max_limit) = max_limit
                 && limit > max_limit as i32
             {
-                return Err(warp::reject::custom(Error::IllegalQueryInputError(
-                    format!("Limit '{limit}' exceeds maximum limit of {MAX_LIMIT}."),
+                return Err(Error::IllegalQueryInputError(format!(
+                    "Limit '{limit}' exceeds maximum limit of {MAX_LIMIT}."
                 )));
             }
 
@@ -609,6 +706,60 @@ pub async fn get_post_handler(
     } else {
         (None, None)
     };
+
+    Ok((post, post_collection_item, prev_post, next_post))
+}
+
+pub async fn get_post_handler(
+    user: Option<User>,
+    outer_pk: i64,
+    inner_pk: Option<i64>,
+    mut query_parameters_filter: QueryParametersFilter,
+) -> Result<impl Reply, Rejection> {
+    query_parameters_filter.validate().map_err(|e| {
+        Error::InvalidRequestInputError(format!("Validation failed for QueryParametersFilter: {e}"))
+    })?;
+
+    let mut connection = acquire_db_connection().await?;
+
+    let share_token = query_parameters_filter.share_token.take();
+
+    let (post, post_collection_item, prev_post, next_post) =
+        if let Some(token) = share_token.as_deref() {
+            run_repeatable_read_transaction(&mut connection, async |connection| {
+                let share_link = share_link::resolve_share_link(token, connection).await?;
+                load_post_with_window(
+                    connection,
+                    &user,
+                    outer_pk,
+                    inner_pk,
+                    query_parameters_filter,
+                    share_link,
+                )
+                .await
+                .map_err(TransactionRuntimeError::from)
+            })
+            .await?
+        } else {
+            load_post_with_window(
+                &mut connection,
+                &user,
+                outer_pk,
+                inner_pk,
+                query_parameters_filter,
+                None,
+            )
+            .await?
+        };
+
+    let PostJoined {
+        post,
+        create_user,
+        s3_object,
+        s3_object_metadata,
+        broker,
+        edit_user,
+    } = post;
 
     let is_editable = post.is_editable(user.as_ref(), &mut connection).await?;
     let is_deletable = post.is_deletable(user.as_ref(), &mut connection).await?;
@@ -662,7 +813,7 @@ pub async fn get_post_handler(
             None
         };
 
-    Ok(warp::reply::json(&PostDetailed {
+    let response = PostDetailed {
         pk: post.pk,
         data_url: post.data_url,
         source_url: post.source_url,
@@ -686,7 +837,12 @@ pub async fn get_post_handler(
         tags,
         group_access,
         post_collection_item,
-    }))
+    };
+    Ok(if share_token.is_some() {
+        json_no_store(&response)
+    } else {
+        warp::reply::json(&response).into_response()
+    })
 }
 
 #[derive(Serialize)]
@@ -712,6 +868,7 @@ pub struct PostCollectionDetailed {
 pub async fn get_post_collection_handler(
     user: Option<User>,
     post_collection_pk: i64,
+    params: ShareLinkParams,
 ) -> Result<impl Reply, Rejection> {
     let mut connection = acquire_db_connection().await?;
 
@@ -720,8 +877,25 @@ pub async fn get_post_collection_handler(
         create_user,
         poster_object,
         edit_user,
-    } = perms::load_post_collection_secured(post_collection_pk, &mut connection, user.as_ref())
-        .await?;
+    } = if let Some(token) = params.share_token.as_deref() {
+        run_repeatable_read_transaction(&mut connection, async |connection| {
+            let collection_read_user = share_link::resolve_share_link(token, connection)
+                .await?
+                .filter(|link| link.is_for_collection(post_collection_pk))
+                .map(|link| link.create_user);
+            perms::load_post_collection_secured(
+                post_collection_pk,
+                connection,
+                collection_read_user.as_ref().or(user.as_ref()),
+            )
+            .await
+            .map_err(TransactionRuntimeError::from)
+        })
+        .await?
+    } else {
+        perms::load_post_collection_secured(post_collection_pk, &mut connection, user.as_ref())
+            .await?
+    };
 
     let is_editable = post_collection
         .is_editable(user.as_ref(), &mut connection)
@@ -737,7 +911,7 @@ pub async fn get_post_collection_handler(
             .await
             .map_err(Error::from)?;
 
-    Ok(warp::reply::json(&PostCollectionDetailed {
+    let response = PostCollectionDetailed {
         pk: post_collection.pk,
         title: post_collection.title,
         create_user,
@@ -753,7 +927,12 @@ pub async fn get_post_collection_handler(
         is_deletable,
         tags,
         group_access,
-    }))
+    };
+    Ok(if params.share_token.is_some() {
+        json_no_store(&response)
+    } else {
+        warp::reply::json(&response).into_response()
+    })
 }
 
 /// Find all posts for the given query string, limited to 9999 results maximum
@@ -873,7 +1052,7 @@ async fn get_search_result<
     let objects = diesel::sql_query(sql_query)
         .load::<T>(connection)
         .await
-        .map_err(|e| Error::QueryError(e.to_string()))?;
+        .map_err(map_query_error)?;
     let elapsed = instant.elapsed().as_millis();
     if elapsed > 5000 {
         log::warn!(
@@ -1116,6 +1295,7 @@ pub fn prepare_query_parameters(
             include_full_count: scope != &Scope::TagAutoMatchPost,
             privileged: scope == &Scope::TagAutoMatchPost,
             access_filter,
+            share_link: None,
             enable_tag_cache: scope != &Scope::TagAutoMatchPost && *ENABLE_TAG_CACHE,
             get_secure_query_condition: perms::get_secure_query_condition_string_post,
             encountered_tables: HashSet::new(),
@@ -1231,6 +1411,7 @@ pub fn prepare_query_parameters(
             include_full_count: scope != &Scope::TagAutoMatchCollection,
             privileged: scope == &Scope::TagAutoMatchCollection,
             access_filter,
+            share_link: None,
             enable_tag_cache: scope != &Scope::TagAutoMatchCollection && *ENABLE_TAG_CACHE,
             get_secure_query_condition: perms::get_secure_query_condition_string_collection,
             encountered_tables: HashSet::new(),
@@ -1535,8 +1716,9 @@ pub fn prepare_query_parameters(
             include_full_count: true,
             privileged: false,
             access_filter,
+            share_link: None,
             enable_tag_cache: *ENABLE_TAG_CACHE,
-            get_secure_query_condition: perms::get_secure_query_condition_string_post,
+            get_secure_query_condition: perms::get_secure_query_condition_string_collection_item,
             encountered_tables: HashSet::new(),
         }),
         Scope::UserGroup => Ok(QueryParameters {
@@ -1592,6 +1774,7 @@ pub fn prepare_query_parameters(
             include_full_count: true,
             privileged: false,
             access_filter,
+            share_link: None,
             enable_tag_cache: *ENABLE_TAG_CACHE,
             get_secure_query_condition: |user, query_parameters, _| {
                 if (query_parameters.privileged
