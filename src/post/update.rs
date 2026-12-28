@@ -747,6 +747,10 @@ pub async fn update_post_collection(
         report_inaccessible_post_pks(added_post_pks, user, connection).await?
     }
 
+    if let Some(ref post_pks) = request.post_pks_overwrite {
+        report_inaccessible_post_pks(post_pks, user, connection).await?;
+    }
+
     let public = request.is_public.unwrap_or(curr_post_collection.public);
     let public_edit = request
         .public_edit
@@ -910,11 +914,12 @@ pub async fn update_post_collection(
     if let Some(ref removed_item_pks) = request.removed_item_pks
         && !removed_item_pks.is_empty()
     {
-        items_changed = true;
-        diesel::delete(post_collection_item::table)
+        let removed_items = diesel::delete(post_collection_item::table)
+            .filter(post_collection_item::fk_post_collection.eq(post_collection_pk))
             .filter(post_collection_item::pk.eq_any(removed_item_pks))
             .execute(connection)
             .await?;
+        items_changed |= removed_items > 0;
 
         // close resulting gaps in the ordinal sequence
         diesel::sql_query(r#"
@@ -952,7 +957,8 @@ pub async fn update_post_collection(
     }
 
     let mut poster_object_key = request.poster_object_key.clone();
-    if poster_object_key.is_none()
+    if items_changed
+        && poster_object_key.is_none()
         && (request
             .added_post_pks
             .as_ref()
