@@ -75,6 +75,11 @@ pub async fn create_post_handler(
 
     let mut connection = acquire_db_connection().await?;
 
+    super::validate_post_visibility(
+        create_post_request.is_public.unwrap_or(false),
+        create_post_request.public_edit.unwrap_or(false),
+    )?;
+
     if let Some(ref group_access) = create_post_request.group_access
         && !group_access.is_empty()
     {
@@ -163,7 +168,7 @@ pub async fn create_post_handler(
             let tags = get_post_tags(post.pk, connection)
                 .await
                 .map_err(Error::from)?;
-            let group_access = get_post_group_access(post.pk, Some(&user), connection)
+            let group_access = get_post_group_access(post.pk, connection)
                 .await
                 .map_err(Error::from)?;
             let (create_user, edit_user) = diesel::alias!(
@@ -185,7 +190,6 @@ pub async fn create_post_handler(
                 .get_result::<(UserPublic, UserPublic)>(connection)
                 .await
                 .map_err(Error::from)?;
-            let is_editable = post.is_editable(Some(&user), connection).await?;
             let is_deletable = post.is_deletable(Some(&user), connection).await?;
             let (s3_object, s3_object_metadata) = s3_object::table
                 .filter(s3_object::object_key.eq(&post.s3_object))
@@ -213,7 +217,8 @@ pub async fn create_post_handler(
                 public: post.public,
                 public_edit: post.public_edit,
                 description: post.description,
-                is_editable,
+                is_editable: true,
+                can_manage_access: true,
                 is_deletable,
                 tags,
                 group_access,
@@ -271,6 +276,11 @@ pub async fn create_post_collection_handler(
     dedup_vec_optional(&mut request.group_access);
 
     let mut connection = acquire_db_connection().await?;
+
+    super::validate_post_visibility(
+        request.is_public.unwrap_or(false),
+        request.public_edit.unwrap_or(false),
+    )?;
 
     if let Some(ref group_access) = request.group_access
         && !group_access.is_empty()
@@ -425,10 +435,9 @@ pub async fn create_post_collection_handler(
             let tags = get_post_collection_tags(post_collection.pk, connection)
                 .await
                 .map_err(Error::from)?;
-            let group_access =
-                get_post_collection_group_access(post_collection.pk, Some(&user), connection)
-                    .await
-                    .map_err(Error::from)?;
+            let group_access = get_post_collection_group_access(post_collection.pk, connection)
+                .await
+                .map_err(Error::from)?;
             let (create_user, edit_user) = diesel::alias!(
                 schema::registered_user as create_user,
                 schema::registered_user as edit_user,
@@ -451,7 +460,6 @@ pub async fn create_post_collection_handler(
                 .get_result::<(UserPublic, UserPublic)>(connection)
                 .await
                 .map_err(Error::from)?;
-            let is_editable = post_collection.is_editable(Some(&user), connection).await?;
             let is_deletable = post_collection
                 .is_deletable(Some(&user), connection)
                 .await?;
@@ -480,7 +488,8 @@ pub async fn create_post_collection_handler(
                 poster_object,
                 poster_object_key: post_collection.poster_object_key,
                 description: post_collection.description,
-                is_editable,
+                is_editable: true,
+                can_manage_access: true,
                 is_deletable,
                 tags,
                 group_access,

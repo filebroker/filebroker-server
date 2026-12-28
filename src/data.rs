@@ -1,4 +1,5 @@
 use crate::model::{NewUserGroupAuditLog, UserGroup, UserGroupAuditAction, get_system_user};
+use crate::post::EditPermissions;
 use crate::post::delete::delete_s3_objects;
 use crate::schema::{registered_user, user_group_audit_log};
 use crate::user_group::load_user_group_detailed;
@@ -149,15 +150,19 @@ pub async fn upload_handler(
                     edit_user,
                 } in posts
                 {
-                    let is_editable = post.is_editable(Some(&user), &mut connection).await?;
+                    let EditPermissions {
+                        is_editable,
+                        can_manage_access,
+                    } = post
+                        .get_edit_permissions(Some(&user), &mut connection)
+                        .await?;
                     let is_deletable = post.is_deletable(Some(&user), &mut connection).await?;
                     let tags = post::get_post_tags(post.pk, &mut connection)
                         .await
                         .map_err(Error::from)?;
-                    let group_access =
-                        post::get_post_group_access(post.pk, Some(&user), &mut connection)
-                            .await
-                            .map_err(Error::from)?;
+                    let group_access = post::get_post_group_access(post.pk, &mut connection)
+                        .await
+                        .map_err(Error::from)?;
 
                     posts_detailed.push(PostDetailed {
                         pk: post.pk,
@@ -179,6 +184,7 @@ pub async fn upload_handler(
                         public_edit: post.public_edit,
                         description: post.description,
                         is_editable,
+                        can_manage_access,
                         is_deletable,
                         tags,
                         group_access,

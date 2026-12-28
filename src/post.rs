@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
-use diesel::sql_types::Bool;
-use diesel::{BoolExpressionMethods, IntoSql, JoinOnDsl, OptionalExtension, Table};
+use diesel::{BoolExpressionMethods, JoinOnDsl, OptionalExtension, Table};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +11,7 @@ use crate::{
     error::Error,
     model::{
         Post, PostCollection, PostCollectionGroupAccess, PostGroupAccess, S3Object,
-        S3ObjectMetadata, Tag, User, UserGroup, UserPublic,
+        S3ObjectMetadata, Tag, User, UserPublic,
     },
     perms,
     query::{PostCollectionDetailed, PostDetailed},
@@ -27,6 +26,20 @@ pub mod create;
 pub mod delete;
 pub mod history;
 pub mod update;
+
+pub struct EditPermissions {
+    pub is_editable: bool,
+    pub can_manage_access: bool,
+}
+
+fn validate_post_visibility(public: bool, public_edit: bool) -> Result<(), Error> {
+    if public_edit && !public {
+        return Err(Error::InvalidRequestInputError(String::from(
+            "Public editing requires public visibility",
+        )));
+    }
+    Ok(())
+}
 
 async fn report_inaccessible_groups(
     selected_group_access: &[GroupAccessDefinition],
@@ -86,6 +99,7 @@ async fn report_inaccessible_group_pks(
 #[derive(Deserialize, Serialize, Clone, Copy, Eq)]
 pub struct GroupAccessDefinition {
     pub group_pk: i64,
+    #[serde(default)]
     pub write: bool,
 }
 
@@ -107,13 +121,21 @@ impl Ord for GroupAccessDefinition {
     }
 }
 
+#[derive(Queryable, Serialize)]
+pub struct UserGroupPublic {
+    pub pk: i64,
+    pub name: String,
+    #[serde(rename = "is_public")]
+    pub public: bool,
+}
+
 #[derive(Serialize)]
 pub struct PostGroupAccessDetailed {
     pub fk_post: i64,
     pub write: bool,
     pub fk_granted_by: i64,
     pub creation_timestamp: DateTime<Utc>,
-    pub granted_group: UserGroup,
+    pub granted_group: UserGroupPublic,
 }
 
 #[derive(Serialize)]
@@ -122,7 +144,7 @@ pub struct PostCollectionGroupAccessDetailed {
     pub write: bool,
     pub fk_granted_by: i64,
     pub creation_timestamp: DateTime<Utc>,
-    pub granted_group: UserGroup,
+    pub granted_group: UserGroupPublic,
 }
 
 pub async fn get_post_tags(
@@ -181,34 +203,18 @@ pub async fn get_post_collection_tags(
 
 pub async fn get_post_group_access(
     post_pk: i64,
-    user: Option<&User>,
     connection: &mut AsyncPgConnection,
 ) -> Result<Vec<PostGroupAccessDetailed>, diesel::result::Error> {
-    if let Some(user) = user {
-        post_group_access::table
-            .inner_join(user_group::table)
-            .filter(
-                post_group_access::fk_post.eq(post_pk).and(
-                    user.is_admin
-                        .into_sql::<Bool>()
-                        .or(user_group::public)
-                        .or(perms::get_group_membership_condition!(user.pk)),
-                ),
-            )
-            .load::<(PostGroupAccess, UserGroup)>(connection)
-            .await
-    } else {
-        post_group_access::table
-            .inner_join(user_group::table)
-            .filter(
-                post_group_access::fk_post
-                    .eq(post_pk)
-                    .and(user_group::public),
-            )
-            .load::<(PostGroupAccess, UserGroup)>(connection)
-            .await
-    }
-    .map(|post_group_access_vec| {
+    let group_access = post_group_access::table
+        .inner_join(user_group::table)
+        .filter(post_group_access::fk_post.eq(post_pk))
+        .select((
+            post_group_access::all_columns,
+            (user_group::pk, user_group::name, user_group::public),
+        ))
+        .load::<(PostGroupAccess, UserGroupPublic)>(connection)
+        .await;
+    group_access.map(|post_group_access_vec| {
         post_group_access_vec
             .into_iter()
             .map(|post_group_access| PostGroupAccessDetailed {
@@ -224,34 +230,18 @@ pub async fn get_post_group_access(
 
 pub async fn get_posts_group_access(
     post_pks: &[i64],
-    user: Option<&User>,
     connection: &mut AsyncPgConnection,
 ) -> Result<HashMap<i64, Vec<PostGroupAccessDetailed>>, diesel::result::Error> {
-    if let Some(user) = user {
-        post_group_access::table
-            .inner_join(user_group::table)
-            .filter(
-                post_group_access::fk_post.eq_any(post_pks).and(
-                    user.is_admin
-                        .into_sql::<Bool>()
-                        .or(user_group::public)
-                        .or(perms::get_group_membership_condition!(user.pk)),
-                ),
-            )
-            .load::<(PostGroupAccess, UserGroup)>(connection)
-            .await
-    } else {
-        post_group_access::table
-            .inner_join(user_group::table)
-            .filter(
-                post_group_access::fk_post
-                    .eq_any(post_pks)
-                    .and(user_group::public),
-            )
-            .load::<(PostGroupAccess, UserGroup)>(connection)
-            .await
-    }
-    .map(|post_group_access_vec| {
+    let group_access = post_group_access::table
+        .inner_join(user_group::table)
+        .filter(post_group_access::fk_post.eq_any(post_pks))
+        .select((
+            post_group_access::all_columns,
+            (user_group::pk, user_group::name, user_group::public),
+        ))
+        .load::<(PostGroupAccess, UserGroupPublic)>(connection)
+        .await;
+    group_access.map(|post_group_access_vec| {
         let mut post_group_access_map = HashMap::new();
         post_group_access_vec
             .into_iter()
@@ -274,36 +264,18 @@ pub async fn get_posts_group_access(
 
 pub async fn get_post_collection_group_access(
     post_collection_pk: i64,
-    user: Option<&User>,
     connection: &mut AsyncPgConnection,
 ) -> Result<Vec<PostCollectionGroupAccessDetailed>, diesel::result::Error> {
-    if let Some(user) = user {
-        post_collection_group_access::table
-            .inner_join(user_group::table)
-            .filter(
-                post_collection_group_access::fk_post_collection
-                    .eq(post_collection_pk)
-                    .and(
-                        user.is_admin
-                            .into_sql::<Bool>()
-                            .or(user_group::public)
-                            .or(perms::get_group_membership_condition!(user.pk)),
-                    ),
-            )
-            .load::<(PostCollectionGroupAccess, UserGroup)>(connection)
-            .await
-    } else {
-        post_collection_group_access::table
-            .inner_join(user_group::table)
-            .filter(
-                post_collection_group_access::fk_post_collection
-                    .eq(post_collection_pk)
-                    .and(user_group::public),
-            )
-            .load::<(PostCollectionGroupAccess, UserGroup)>(connection)
-            .await
-    }
-    .map(|post_collection_group_access_vec| {
+    let group_access = post_collection_group_access::table
+        .inner_join(user_group::table)
+        .filter(post_collection_group_access::fk_post_collection.eq(post_collection_pk))
+        .select((
+            post_collection_group_access::all_columns,
+            (user_group::pk, user_group::name, user_group::public),
+        ))
+        .load::<(PostCollectionGroupAccess, UserGroupPublic)>(connection)
+        .await;
+    group_access.map(|post_collection_group_access_vec| {
         post_collection_group_access_vec
             .into_iter()
             .map(
@@ -327,7 +299,7 @@ pub async fn load_post_detailed(
     let tags = get_post_tags(post.pk, connection)
         .await
         .map_err(Error::from)?;
-    let group_access = get_post_group_access(post.pk, user, connection)
+    let group_access = get_post_group_access(post.pk, connection)
         .await
         .map_err(Error::from)?;
     let (create_user, edit_user) = diesel::alias!(
@@ -345,7 +317,10 @@ pub async fn load_post_detailed(
         .get_result::<(UserPublic, UserPublic)>(connection)
         .await
         .map_err(Error::from)?;
-    let is_editable = post.is_editable(user, connection).await?;
+    let EditPermissions {
+        is_editable,
+        can_manage_access,
+    } = post.get_edit_permissions(user, connection).await?;
     let is_deletable = post.is_deletable(user, connection).await?;
     let (s3_object, s3_object_metadata) = s3_object::table
         .filter(s3_object::object_key.eq(&post.s3_object))
@@ -374,6 +349,7 @@ pub async fn load_post_detailed(
         public_edit: post.public_edit,
         description: post.description,
         is_editable,
+        can_manage_access,
         is_deletable,
         tags,
         group_access,
@@ -389,7 +365,7 @@ pub async fn load_post_collection_detailed(
     let tags = get_post_collection_tags(post_collection.pk, connection)
         .await
         .map_err(Error::from)?;
-    let group_access = get_post_collection_group_access(post_collection.pk, user, connection)
+    let group_access = get_post_collection_group_access(post_collection.pk, connection)
         .await
         .map_err(Error::from)?;
     let (create_user, edit_user) = diesel::alias!(
@@ -412,7 +388,12 @@ pub async fn load_post_collection_detailed(
         .get_result::<(UserPublic, UserPublic)>(connection)
         .await
         .map_err(Error::from)?;
-    let is_editable = post_collection.is_editable(user, connection).await?;
+    let EditPermissions {
+        is_editable,
+        can_manage_access,
+    } = post_collection
+        .get_edit_permissions(user, connection)
+        .await?;
     let is_deletable = post_collection.is_deletable(user, connection).await?;
     let poster_object = if let Some(ref poster_object_key) = post_collection.poster_object_key {
         Some(
@@ -439,6 +420,7 @@ pub async fn load_post_collection_detailed(
         poster_object_key: post_collection.poster_object_key,
         description: post_collection.description,
         is_editable,
+        can_manage_access,
         is_deletable,
         tags,
         group_access,

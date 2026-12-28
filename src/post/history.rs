@@ -1,27 +1,25 @@
 use chrono::{DateTime, Utc};
-use diesel::sql_types::Bool;
-use diesel::{
-    BelongingToDsl, BoolExpressionMethods, IntoSql, OptionalExtension, Table, upsert::excluded,
-};
+use diesel::{BelongingToDsl, BoolExpressionMethods, OptionalExtension, Table, upsert::excluded};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 use warp::{Reply, reject::Rejection};
 
 use super::{
-    get_post_collection_tags, get_post_tags, load_post_collection_detailed, load_post_detailed,
+    EditPermissions, get_post_collection_tags, get_post_tags, load_post_collection_detailed,
+    load_post_detailed,
 };
 use crate::tag::TagUsage;
 use crate::{
     acquire_db_connection,
-    diesel::{ExpressionMethods, NullableExpressionMethods, QueryDsl},
+    diesel::{ExpressionMethods, QueryDsl},
     error::{Error, TransactionRuntimeError},
     model::{
         NewPostCollectionEditHistory, NewPostEditHistory, Post, PostCollection,
         PostCollectionEditHistory, PostCollectionEditHistoryGroupAccess,
         PostCollectionEditHistoryTag, PostCollectionGroupAccess, PostCollectionTag,
         PostCollectionUpdateOptional, PostEditHistory, PostEditHistoryGroupAccess,
-        PostEditHistoryTag, PostTag, PostUpdateOptional, Tag, User, UserGroup, UserPublic,
+        PostEditHistoryTag, PostTag, PostUpdateOptional, Tag, User, UserPublic,
     },
     perms::{self, PostCollectionJoined, PostJoined},
     post::{
@@ -34,10 +32,46 @@ use crate::{
         post_collection_edit_history_group_access, post_collection_edit_history_tag,
         post_collection_group_access, post_collection_tag, post_edit_history,
         post_edit_history_group_access, post_edit_history_tag, post_group_access, post_tag,
-        registered_user, tag, user_group, user_group_membership,
+        registered_user, tag, user_group,
     },
     util::vec_eq_sorted,
 };
+
+macro_rules! get_group_access_to_restore {
+    ($current:expr, $snapshot:expr, $can_manage_access:expr) => {{
+        let mut group_access_to_remove = Vec::new();
+        let mut group_access_to_add = Vec::new();
+        let mut skipped = false;
+        for current in &$current {
+            if !$snapshot
+                .iter()
+                .any(|g| g.granted_group.pk == current.granted_group.pk)
+            {
+                if $can_manage_access {
+                    group_access_to_remove.push(current.granted_group.pk);
+                } else {
+                    skipped = true;
+                }
+            }
+        }
+        for access in &$snapshot {
+            let group_pk = access.granted_group.pk;
+            let current = $current.iter().find(|g| g.granted_group.pk == group_pk);
+            if current.is_some_and(|g| g.write == access.write) {
+                continue;
+            }
+            if !$can_manage_access {
+                skipped = true;
+                continue;
+            }
+            if current.is_some() {
+                group_access_to_remove.push(group_pk);
+            }
+            group_access_to_add.push(access);
+        }
+        (group_access_to_remove, group_access_to_add, skipped)
+    }};
+}
 
 #[derive(Serialize)]
 pub struct PostEditHistorySnapshot {
@@ -60,6 +94,8 @@ pub struct PostEditHistorySnapshot {
     pub description_changed: bool,
     pub tags_changed: bool,
     pub group_access_changed: bool,
+    pub can_restore: bool,
+    pub restores_partially: bool,
     pub tags: Vec<TagUsage>,
     pub group_access: Vec<PostGroupAccessDetailed>,
 }
@@ -101,7 +137,11 @@ pub async fn get_post_edit_history_handler(
             broker: _,
             edit_user,
         } = perms::load_post_secured(post_pk, connection, Some(&user)).await?;
-        if !post.is_editable(Some(&user), connection).await? {
+        let EditPermissions {
+            is_editable,
+            can_manage_access,
+        } = post.get_edit_permissions(Some(&user), connection).await?;
+        if !is_editable {
             return Err(TransactionRuntimeError::Rollback(
                 Error::InaccessibleObjectError(post_pk),
             ));
@@ -123,19 +163,34 @@ pub async fn get_post_edit_history_handler(
             .load::<(PostEditHistory, UserPublic)>(connection)
             .await?;
 
+        let curr_group_access = get_post_group_access(post.pk, connection).await?;
+        let mut curr_tags = get_post_tags(post.pk, connection).await?;
         let mut snapshots = Vec::new();
         for (post_edit_history_snapshot, edit_user) in post_edit_history_snapshots {
-            let tags =
+            let mut tags =
                 get_post_snapshot_tags(&post_edit_history_snapshot, &post, connection).await?;
-            let group_access = get_post_snapshot_group_access(
-                &post_edit_history_snapshot,
-                &post,
-                &user,
-                connection,
-            )
-            .await?;
+            let group_access =
+                get_post_snapshot_group_access(&post_edit_history_snapshot, &post, connection)
+                    .await?;
+
+            let (removed, added, skipped) =
+                get_group_access_to_restore!(curr_group_access, group_access, can_manage_access);
+            let visibility_changed = post.public != post_edit_history_snapshot.public
+                || post.public_edit != post_edit_history_snapshot.public_edit;
+            let can_restore = post.title != post_edit_history_snapshot.title
+                || post.description != post_edit_history_snapshot.description
+                || post.data_url != post_edit_history_snapshot.data_url
+                || post.source_url != post_edit_history_snapshot.source_url
+                || !vec_eq_sorted(&mut curr_tags, &mut tags)
+                || (visibility_changed && can_manage_access)
+                || !removed.is_empty()
+                || !added.is_empty();
+            let restores_partially =
+                can_restore && (skipped || (visibility_changed && !can_manage_access));
 
             snapshots.push(PostEditHistorySnapshot {
+                can_restore,
+                restores_partially,
                 pk: post_edit_history_snapshot.pk,
                 fk_post: post_edit_history_snapshot.fk_post,
                 edit_user,
@@ -216,7 +271,6 @@ async fn get_post_snapshot_tags(
 async fn get_post_snapshot_group_access(
     post_edit_history_snapshot: &PostEditHistory,
     post: &Post,
-    user: &User,
     connection: &mut AsyncPgConnection,
 ) -> Result<Vec<PostGroupAccessDetailed>, Error> {
     // same as above, but for group access
@@ -236,12 +290,11 @@ async fn get_post_snapshot_group_access(
     {
         PostEditHistoryGroupAccess::belonging_to(&relevant_group_access_snapshot)
             .inner_join(user_group::table)
-            .filter(
-                user_group::public
-                    .or(user.is_admin.into_sql::<Bool>())
-                    .or(perms::get_group_membership_condition!(user.pk)),
-            )
-            .load::<(PostEditHistoryGroupAccess, UserGroup)>(connection)
+            .select((
+                post_edit_history_group_access::all_columns,
+                (user_group::pk, user_group::name, user_group::public),
+            ))
+            .load::<(PostEditHistoryGroupAccess, super::UserGroupPublic)>(connection)
             .await
             .map_err(Error::from)?
             .into_iter()
@@ -254,7 +307,7 @@ async fn get_post_snapshot_group_access(
             })
             .collect::<Vec<_>>()
     } else {
-        get_post_group_access(post.pk, Some(user), connection)
+        get_post_group_access(post.pk, connection)
             .await
             .map_err(Error::from)?
     };
@@ -281,6 +334,8 @@ pub struct PostCollectionEditHistorySnapshot {
     pub poster_object_key_changed: bool,
     pub tags_changed: bool,
     pub group_access_changed: bool,
+    pub can_restore: bool,
+    pub restores_partially: bool,
     pub tags: Vec<TagUsage>,
     pub group_access: Vec<PostCollectionGroupAccessDetailed>,
 }
@@ -313,7 +368,13 @@ pub async fn get_post_collection_edit_history_handler(
             edit_user,
         } = perms::load_post_collection_secured(post_collection_pk, connection, Some(&user))
             .await?;
-        if !post_collection.is_editable(Some(&user), connection).await? {
+        let EditPermissions {
+            is_editable,
+            can_manage_access,
+        } = post_collection
+            .get_edit_permissions(Some(&user), connection)
+            .await?;
+        if !is_editable {
             return Err(TransactionRuntimeError::Rollback(
                 Error::InaccessibleObjectError(post_collection_pk),
             ));
@@ -337,11 +398,14 @@ pub async fn get_post_collection_edit_history_handler(
             .await
             .map_err(Error::from)?;
 
+        let curr_group_access =
+            get_post_collection_group_access(post_collection.pk, connection).await?;
+        let mut curr_tags = get_post_collection_tags(post_collection.pk, connection).await?;
         let mut snapshots = Vec::new();
         for (post_collection_edit_history_snapshot, edit_user) in
             post_collection_edit_history_snapshots
         {
-            let tags = get_post_collection_snapshot_tags(
+            let mut tags = get_post_collection_snapshot_tags(
                 &post_collection_edit_history_snapshot,
                 &post_collection,
                 connection,
@@ -350,12 +414,29 @@ pub async fn get_post_collection_edit_history_handler(
             let group_access = get_post_collection_snapshot_group_access(
                 &post_collection_edit_history_snapshot,
                 &post_collection,
-                &user,
                 connection,
             )
             .await?;
 
+            let (removed, added, skipped) =
+                get_group_access_to_restore!(curr_group_access, group_access, can_manage_access);
+            let visibility_changed = post_collection.public
+                != post_collection_edit_history_snapshot.public
+                || post_collection.public_edit != post_collection_edit_history_snapshot.public_edit;
+            let can_restore = post_collection.title != post_collection_edit_history_snapshot.title
+                || post_collection.description != post_collection_edit_history_snapshot.description
+                || post_collection.poster_object_key
+                    != post_collection_edit_history_snapshot.poster_object_key
+                || !vec_eq_sorted(&mut curr_tags, &mut tags)
+                || (visibility_changed && can_manage_access)
+                || !removed.is_empty()
+                || !added.is_empty();
+            let restores_partially =
+                can_restore && (skipped || (visibility_changed && !can_manage_access));
+
             snapshots.push(PostCollectionEditHistorySnapshot {
+                can_restore,
+                restores_partially,
                 pk: post_collection_edit_history_snapshot.pk,
                 fk_post_collection: post_collection_edit_history_snapshot.fk_post_collection,
                 edit_user,
@@ -435,7 +516,6 @@ async fn get_post_collection_snapshot_tags(
 async fn get_post_collection_snapshot_group_access(
     post_collection_edit_history_snapshot: &PostCollectionEditHistory,
     post_collection: &PostCollection,
-    user: &User,
     connection: &mut AsyncPgConnection,
 ) -> Result<Vec<PostCollectionGroupAccessDetailed>, Error> {
     // same as above, but for group access
@@ -457,12 +537,11 @@ async fn get_post_collection_snapshot_group_access(
     {
         PostCollectionEditHistoryGroupAccess::belonging_to(&relevant_group_access_snapshot)
             .inner_join(user_group::table)
-            .filter(
-                user_group::public
-                    .or(user.is_admin.into_sql::<Bool>())
-                    .or(perms::get_group_membership_condition!(user.pk)),
-            )
-            .load::<(PostCollectionEditHistoryGroupAccess, UserGroup)>(connection)
+            .select((
+                post_collection_edit_history_group_access::all_columns,
+                (user_group::pk, user_group::name, user_group::public),
+            ))
+            .load::<(PostCollectionEditHistoryGroupAccess, super::UserGroupPublic)>(connection)
             .await
             .map_err(Error::from)?
             .into_iter()
@@ -477,7 +556,7 @@ async fn get_post_collection_snapshot_group_access(
             )
             .collect::<Vec<_>>()
     } else {
-        get_post_collection_group_access(post_collection.pk, Some(user), connection)
+        get_post_collection_group_access(post_collection.pk, connection)
             .await
             .map_err(Error::from)?
     };
@@ -509,7 +588,11 @@ pub async fn rewind_post_history_snapshot_handler(
             broker: _,
             edit_user: _,
         } = perms::load_post_secured(post_snapshot.fk_post, connection, Some(&user)).await?;
-        if !post.is_editable(Some(&user), connection).await? {
+        let EditPermissions {
+            is_editable,
+            can_manage_access,
+        } = post.get_edit_permissions(Some(&user), connection).await?;
+        if !is_editable {
             return Err(TransactionRuntimeError::Rollback(
                 Error::InaccessibleObjectError(post_snapshot.fk_post),
             ));
@@ -520,8 +603,8 @@ pub async fn rewind_post_history_snapshot_handler(
             data_url: Some(post_snapshot.data_url.clone().unwrap_or_default()),
             source_url: Some(post_snapshot.source_url.clone().unwrap_or_default()),
             title: Some(post_snapshot.title.clone().unwrap_or_default()),
-            public: Some(post_snapshot.public),
-            public_edit: Some(post_snapshot.public_edit),
+            public: can_manage_access.then_some(post_snapshot.public),
+            public_edit: can_manage_access.then_some(post_snapshot.public_edit),
             description: Some(post_snapshot.description.clone().unwrap_or_default()),
             edit_timestamp: Utc::now(),
             fk_edit_user: user.pk,
@@ -553,28 +636,15 @@ pub async fn rewind_post_history_snapshot_handler(
             None
         };
 
-        let curr_group_access = get_post_group_access(post.pk, Some(&user), connection).await?;
+        let curr_group_access = get_post_group_access(post.pk, connection).await?;
         let snapshot_group_access =
-            get_post_snapshot_group_access(&post_snapshot, &post, &user, connection).await?;
+            get_post_snapshot_group_access(&post_snapshot, &post, connection).await?;
 
-        let mut group_access_to_remove = Vec::new();
-        let mut group_access_to_add = Vec::new();
-        for group_access in curr_group_access.iter() {
-            if !snapshot_group_access.iter().any(|snapshot_group_access| {
-                snapshot_group_access.granted_group.pk == group_access.granted_group.pk
-                    && snapshot_group_access.write == group_access.write
-            }) {
-                group_access_to_remove.push(group_access.granted_group.pk);
-            }
-        }
-        for group_access in snapshot_group_access {
-            if !curr_group_access.iter().any(|curr_group_access| {
-                curr_group_access.granted_group.pk == group_access.granted_group.pk
-                    && curr_group_access.write == group_access.write
-            }) {
-                group_access_to_add.push(group_access);
-            }
-        }
+        let (group_access_to_remove, group_access_to_add, _) = get_group_access_to_restore!(
+            curr_group_access,
+            snapshot_group_access,
+            can_manage_access
+        );
 
         let mut removed_groups = 0;
         if !group_access_to_remove.is_empty() {
@@ -734,7 +804,13 @@ pub async fn rewind_post_collection_history_snapshot_handler(
             Some(&user),
         )
         .await?;
-        if !post_collection.is_editable(Some(&user), connection).await? {
+        let EditPermissions {
+            is_editable,
+            can_manage_access,
+        } = post_collection
+            .get_edit_permissions(Some(&user), connection)
+            .await?;
+        if !is_editable {
             return Err(TransactionRuntimeError::Rollback(
                 Error::InaccessibleObjectError(post_collection_snapshot.fk_post_collection),
             ));
@@ -743,8 +819,8 @@ pub async fn rewind_post_collection_history_snapshot_handler(
         let update = PostCollectionUpdateOptional {
             // `None` means "don't update this field", so if the field was empty in the snapshot, use an empty string to clear it
             title: Some(post_collection_snapshot.title.clone()),
-            public: Some(post_collection_snapshot.public),
-            public_edit: Some(post_collection_snapshot.public_edit),
+            public: can_manage_access.then_some(post_collection_snapshot.public),
+            public_edit: can_manage_access.then_some(post_collection_snapshot.public_edit),
             poster_object_key: Some(
                 post_collection_snapshot
                     .poster_object_key
@@ -796,33 +872,19 @@ pub async fn rewind_post_collection_history_snapshot_handler(
         };
 
         let curr_group_access =
-            get_post_collection_group_access(post_collection.pk, Some(&user), connection).await?;
+            get_post_collection_group_access(post_collection.pk, connection).await?;
         let snapshot_group_access = get_post_collection_snapshot_group_access(
             &post_collection_snapshot,
             &post_collection,
-            &user,
             connection,
         )
         .await?;
 
-        let mut group_access_to_remove = Vec::new();
-        let mut group_access_to_add = Vec::new();
-        for group_access in curr_group_access.iter() {
-            if !snapshot_group_access.iter().any(|snapshot_group_access| {
-                snapshot_group_access.granted_group.pk == group_access.granted_group.pk
-                    && snapshot_group_access.write == group_access.write
-            }) {
-                group_access_to_remove.push(group_access.granted_group.pk);
-            }
-        }
-        for group_access in snapshot_group_access {
-            if !curr_group_access.iter().any(|curr_group_access| {
-                curr_group_access.granted_group.pk == group_access.granted_group.pk
-                    && curr_group_access.write == group_access.write
-            }) {
-                group_access_to_add.push(group_access);
-            }
-        }
+        let (group_access_to_remove, group_access_to_add, _) = get_group_access_to_restore!(
+            curr_group_access,
+            snapshot_group_access,
+            can_manage_access
+        );
 
         let mut removed_groups = 0;
         if !group_access_to_remove.is_empty() {

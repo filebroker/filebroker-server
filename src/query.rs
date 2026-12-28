@@ -19,7 +19,7 @@ use crate::model::{
     UserGroupQueryObject, UserPublic,
 };
 use crate::perms::{PostCollectionItemJoined, PostCollectionJoined};
-use crate::post::PostCollectionGroupAccessDetailed;
+use crate::post::{EditPermissions, PostCollectionGroupAccessDetailed};
 use crate::util::dedup_vec;
 use crate::{
     MAX_DB_CONNECTIONS, acquire_db_connection,
@@ -458,6 +458,7 @@ pub struct PostDetailed {
     pub public_edit: bool,
     pub description: Option<String>,
     pub is_editable: bool,
+    pub can_manage_access: bool,
     pub is_deletable: bool,
     pub tags: Vec<TagUsage>,
     pub group_access: Vec<PostGroupAccessDetailed>,
@@ -520,17 +521,17 @@ pub async fn get_posts_handler(
     } else {
         perms::load_posts_secured(&pks, &mut connection, user.as_ref()).await?
     };
-    let posts_editable = perms::filter_posts_editable(&mut connection, user.as_ref(), &pks).await?;
+    let posts_editable_without_public_edit =
+        perms::filter_posts_editable(&mut connection, user.as_ref(), &pks, false).await?;
     let posts_deletable =
         perms::filter_posts_deletable(&mut connection, user.as_ref(), &pks).await?;
 
     let mut post_tags_map = post::get_posts_tags(&pks, &mut connection)
         .await
         .map_err(Error::from)?;
-    let mut post_group_access_map =
-        post::get_posts_group_access(&pks, user.as_ref(), &mut connection)
-            .await
-            .map_err(Error::from)?;
+    let mut post_group_access_map = post::get_posts_group_access(&pks, &mut connection)
+        .await
+        .map_err(Error::from)?;
 
     let posts_detailed = posts
         .into_iter()
@@ -553,7 +554,9 @@ pub async fn get_posts_handler(
             public: post.post.public,
             public_edit: post.post.public_edit,
             description: post.post.description,
-            is_editable: posts_editable.contains(&post.post.pk),
+            is_editable: posts_editable_without_public_edit.contains(&post.post.pk)
+                || (user.is_some() && post.post.public_edit),
+            can_manage_access: posts_editable_without_public_edit.contains(&post.post.pk),
             is_deletable: posts_deletable.contains(&post.post.pk),
             tags: post_tags_map.remove(&post.post.pk).unwrap_or_default(),
             group_access: post_group_access_map
@@ -761,12 +764,17 @@ pub async fn get_post_handler(
         edit_user,
     } = post;
 
-    let is_editable = post.is_editable(user.as_ref(), &mut connection).await?;
+    let EditPermissions {
+        is_editable,
+        can_manage_access,
+    } = post
+        .get_edit_permissions(user.as_ref(), &mut connection)
+        .await?;
     let is_deletable = post.is_deletable(user.as_ref(), &mut connection).await?;
     let tags = post::get_post_tags(post.pk, &mut connection)
         .await
         .map_err(Error::from)?;
-    let group_access = post::get_post_group_access(post.pk, user.as_ref(), &mut connection)
+    let group_access = post::get_post_group_access(post.pk, &mut connection)
         .await
         .map_err(Error::from)?;
 
@@ -833,6 +841,7 @@ pub async fn get_post_handler(
         public_edit: post.public_edit,
         description: post.description,
         is_editable,
+        can_manage_access,
         is_deletable,
         tags,
         group_access,
@@ -860,6 +869,7 @@ pub struct PostCollectionDetailed {
     pub poster_object_key: Option<String>,
     pub description: Option<String>,
     pub is_editable: bool,
+    pub can_manage_access: bool,
     pub is_deletable: bool,
     pub tags: Vec<TagUsage>,
     pub group_access: Vec<PostCollectionGroupAccessDetailed>,
@@ -897,8 +907,11 @@ pub async fn get_post_collection_handler(
             .await?
     };
 
-    let is_editable = post_collection
-        .is_editable(user.as_ref(), &mut connection)
+    let EditPermissions {
+        is_editable,
+        can_manage_access,
+    } = post_collection
+        .get_edit_permissions(user.as_ref(), &mut connection)
         .await?;
     let is_deletable = post_collection
         .is_deletable(user.as_ref(), &mut connection)
@@ -906,10 +919,9 @@ pub async fn get_post_collection_handler(
     let tags = post::get_post_collection_tags(post_collection_pk, &mut connection)
         .await
         .map_err(Error::from)?;
-    let group_access =
-        post::get_post_collection_group_access(post_collection_pk, user.as_ref(), &mut connection)
-            .await
-            .map_err(Error::from)?;
+    let group_access = post::get_post_collection_group_access(post_collection_pk, &mut connection)
+        .await
+        .map_err(Error::from)?;
 
     let response = PostCollectionDetailed {
         pk: post_collection.pk,
@@ -924,6 +936,7 @@ pub async fn get_post_collection_handler(
         poster_object_key: post_collection.poster_object_key,
         description: post_collection.description,
         is_editable,
+        can_manage_access,
         is_deletable,
         tags,
         group_access,

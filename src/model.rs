@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::error::Error;
+use crate::post::EditPermissions;
 use crate::query::{AccessFilter, SearchQueryResultObject, SearchResult};
 use crate::util::{NOT_BLANK_REGEX, string_value_updated};
 use crate::{perms, schema::*};
@@ -218,6 +219,9 @@ impl Post {
         user: Option<&User>,
         connection: &mut AsyncPgConnection,
     ) -> Result<bool, Error> {
+        if user.is_none() {
+            return Ok(false);
+        }
         if self.public_edit {
             return Ok(true);
         }
@@ -227,7 +231,25 @@ impl Post {
             return Ok(true);
         }
 
-        perms::is_post_editable(connection, user, self.pk).await
+        perms::is_post_editable(connection, user, self.pk, true).await
+    }
+
+    pub async fn get_edit_permissions(
+        &self,
+        user: Option<&User>,
+        connection: &mut AsyncPgConnection,
+    ) -> Result<EditPermissions, Error> {
+        let is_editable = self.is_editable(user, connection).await?;
+        // Only public editing can allow content changes without access management.
+        let can_manage_access = if is_editable && self.public_edit {
+            perms::is_post_editable(connection, user, self.pk, false).await?
+        } else {
+            is_editable
+        };
+        Ok(EditPermissions {
+            is_editable,
+            can_manage_access,
+        })
     }
 
     pub async fn is_deletable(
@@ -1647,6 +1669,9 @@ impl PostCollection {
         user: Option<&User>,
         connection: &mut AsyncPgConnection,
     ) -> Result<bool, Error> {
+        if user.is_none() {
+            return Ok(false);
+        }
         if self.public_edit {
             return Ok(true);
         }
@@ -1656,7 +1681,25 @@ impl PostCollection {
             return Ok(true);
         }
 
-        perms::is_post_collection_editable(connection, user, self.pk).await
+        perms::is_post_collection_editable(connection, user, self.pk, true).await
+    }
+
+    pub async fn get_edit_permissions(
+        &self,
+        user: Option<&User>,
+        connection: &mut AsyncPgConnection,
+    ) -> Result<EditPermissions, Error> {
+        let is_editable = self.is_editable(user, connection).await?;
+        // Only public editing can allow content changes without access management.
+        let can_manage_access = if is_editable && self.public_edit {
+            perms::is_post_collection_editable(connection, user, self.pk, false).await?
+        } else {
+            is_editable
+        };
+        Ok(EditPermissions {
+            is_editable,
+            can_manage_access,
+        })
     }
 
     pub async fn is_deletable(

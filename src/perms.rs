@@ -102,6 +102,10 @@ pub fn get_secure_query_condition_string(
         return None;
     }
 
+    if query_parameters.writable_only && user.is_none() {
+        return Some(String::from("FALSE"));
+    }
+
     let public_edit_condition = if query_parameters.writable_only {
         format!("{base_table_name}.public_edit")
     } else {
@@ -948,17 +952,20 @@ pub async fn is_post_editable(
     connection: &mut AsyncPgConnection,
     user: Option<&User>,
     post_pk: i64,
+    include_public_edit: bool,
 ) -> Result<bool, Error> {
     if user.map(|u| u.is_admin).unwrap_or(false) {
         return Ok(true);
     }
     let user_pk = user.map(|user| user.pk);
+    let public_edit_condition =
+        post::public_edit.and((include_public_edit && user.is_some()).into_sql::<Bool>());
     post::table
         .inner_join(s3_object::table)
         .select(post::table::all_columns())
         .filter(
             post::pk.eq(post_pk).and(
-                post::public_edit
+                public_edit_condition
                     .or(post::fk_create_user.nullable().eq(user_pk))
                     .or(exists(post_group_access::table.filter(
                         get_group_access_write_condition!(
@@ -986,8 +993,11 @@ pub async fn filter_posts_editable(
     connection: &mut AsyncPgConnection,
     user: Option<&User>,
     post_pks: &[i64],
+    include_public_edit: bool,
 ) -> Result<Vec<i64>, Error> {
     let user_pk = user.map(|user| user.pk);
+    let public_edit_condition =
+        post::public_edit.and((include_public_edit && user.is_some()).into_sql::<Bool>());
     post::table
         .inner_join(s3_object::table)
         .select(post::pk)
@@ -996,7 +1006,7 @@ pub async fn filter_posts_editable(
                 user.map(|u| u.is_admin)
                     .unwrap_or(false)
                     .into_sql::<Bool>()
-                    .or(post::public_edit
+                    .or(public_edit_condition
                         .or(post::fk_create_user.nullable().eq(user_pk))
                         .or(exists(post_group_access::table.filter(
                             get_group_access_write_condition!(
@@ -1080,15 +1090,18 @@ pub async fn is_post_collection_editable(
     connection: &mut AsyncPgConnection,
     user: Option<&User>,
     post_collection_pk: i64,
+    include_public_edit: bool,
 ) -> Result<bool, Error> {
     if user.map(|u| u.is_admin).unwrap_or(false) {
         return Ok(true);
     }
     let user_pk = user.map(|user| user.pk);
+    let public_edit_condition = post_collection::public_edit
+        .and((include_public_edit && user.is_some()).into_sql::<Bool>());
     post_collection::table
         .filter(
             post_collection::pk.eq(post_collection_pk).and(
-                post_collection::public_edit
+                public_edit_condition
                     .or(post_collection::fk_create_user.nullable().eq(user_pk))
                     .or(exists(post_collection_group_access::table.filter(
                         get_group_access_write_condition!(

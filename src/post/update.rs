@@ -1,8 +1,6 @@
 use chrono::Utc;
-use diesel::sql_types::Bool;
 use diesel::{
-    BoolExpressionMethods, ExpressionMethods, IntoSql, NullableExpressionMethods,
-    OptionalExtension, QueryDsl, Table,
+    BoolExpressionMethods, ExpressionMethods, OptionalExtension, QueryDsl, Table,
     dsl::{self, not},
     sql_types::BigInt,
     upsert::excluded,
@@ -13,7 +11,7 @@ use validator::Validate;
 use warp::{reject::Rejection, reply::Reply};
 
 use super::{
-    GroupAccessDefinition, load_post_collection_detailed, load_post_detailed,
+    EditPermissions, GroupAccessDefinition, load_post_collection_detailed, load_post_detailed,
     report_inaccessible_group_pks,
 };
 use crate::model::{ApplyAutoTagsTask, is_system_user};
@@ -41,7 +39,6 @@ use crate::{
         post_collection_edit_history_group_access, post_collection_edit_history_tag,
         post_collection_group_access, post_collection_item, post_collection_tag, post_edit_history,
         post_edit_history_group_access, post_edit_history_tag, post_group_access, post_tag, tag,
-        user_group, user_group_membership,
     },
     tag::{
         TagUsage, filter_redundant_tags, get_source_object_tag, sanitize_request_tags,
@@ -220,34 +217,24 @@ macro_rules! handle_object_tag_update {
 pub(crate) use handle_object_tag_update;
 
 macro_rules! handle_object_group_access_update {
-    ($source_object_pk:expr, $group_access_relation_entity:ident, $group_access_relation_table:ident, $fk_source_object:ident, $group_access_overwrite:expr, $added_group_access:expr, $removed_group_access:expr, $user:expr, $connection:expr) => {{
-        let previous_group_access = $group_access_relation_table::table
-            .filter($group_access_relation_table::$fk_source_object.eq($source_object_pk))
-            .load::<$group_access_relation_entity>($connection)
-            .await?;
+    ($source_object_pk:expr, $group_access_relation_entity:ident, $group_access_relation_table:ident, $fk_source_object:ident, $group_access_overwrite:expr, $added_group_access:expr, $removed_group_access:expr, $can_manage_access:expr, $user:expr, $connection:expr) => {{
+        if $group_access_overwrite.is_none()
+            && $added_group_access.is_none()
+            && $removed_group_access.is_none()
+        {
+            None
+        } else {
+            let previous_group_access = $group_access_relation_table::table
+                .filter($group_access_relation_table::$fk_source_object.eq($source_object_pk))
+                .load::<$group_access_relation_entity>($connection)
+                .await?;
 
-        let mut removed_groups = false;
-        let added_groups = if $group_access_overwrite.is_some()
-                || $added_group_access.is_some()
+            let mut removed_groups = false;
+            let added_groups = if $group_access_overwrite.is_some() || $added_group_access.is_some()
             {
-                // load groups that are visible to the current user and make sure to only overwrite those
-                // otherwise, groups that are not visible to the client would get removed every time when overwriting the groups
-                let curr_visible_group_access = $group_access_relation_table::table
-                    .inner_join(user_group::table)
-                    .select($group_access_relation_table::table::all_columns())
-                    .filter($group_access_relation_table::$fk_source_object.eq($source_object_pk).and(
-                        $user.is_admin.into_sql::<Bool>().or(user_group::public).or(perms::get_group_membership_condition!($user.pk)),
-                    ))
-                    .load::<$group_access_relation_entity>($connection)
-                    .await?;
-
                 let mut added_group_access = $added_group_access.clone().unwrap_or_default();
 
                 if let Some(ref group_access_overwrite) = $group_access_overwrite {
-                    let curr_visible_group_access_pks = curr_visible_group_access
-                        .iter()
-                        .map(|group_access| group_access.fk_granted_group)
-                        .collect::<Vec<_>>();
                     let group_access_overwrite_pks = group_access_overwrite
                         .iter()
                         .map(|group_access| group_access.group_pk)
@@ -255,7 +242,7 @@ macro_rules! handle_object_group_access_update {
                     let relevant_group_access_overwrite = group_access_overwrite
                         .iter()
                         .filter(|group_access| {
-                            !curr_visible_group_access.iter().any(|curr_group| {
+                            !previous_group_access.iter().any(|curr_group| {
                                 curr_group.fk_granted_group == group_access.group_pk
                                     && curr_group.write == group_access.write
                             })
@@ -263,14 +250,18 @@ macro_rules! handle_object_group_access_update {
                         .map(|group_access| group_access.group_pk)
                         .collect::<Vec<_>>();
 
+                    if !$can_manage_access
+                        && (!relevant_group_access_overwrite.is_empty()
+                            || previous_group_access
+                                .iter()
+                                .any(|g| !group_access_overwrite_pks.contains(&g.fk_granted_group)))
+                    {
+                        return Err(Error::InaccessibleObjectError($source_object_pk).into());
+                    }
                     let row_count = diesel::delete(
                         $group_access_relation_table::table.filter(
                             $group_access_relation_table::$fk_source_object
                                 .eq($source_object_pk)
-                                .and(
-                                    $group_access_relation_table::fk_granted_group
-                                        .eq_any(&curr_visible_group_access_pks),
-                                )
                                 .and(
                                     not($group_access_relation_table::fk_granted_group
                                         .eq_any(&group_access_overwrite_pks))
@@ -292,18 +283,28 @@ macro_rules! handle_object_group_access_update {
                 }
 
                 added_group_access.retain_mut(|group_access| {
-                    !curr_visible_group_access.iter().any(|curr_group| {
+                    !previous_group_access.iter().any(|curr_group| {
                         curr_group.fk_granted_group == group_access.group_pk
                             && curr_group.write == group_access.write
                     })
                 });
 
                 if !added_group_access.is_empty() {
+                    if !$can_manage_access {
+                        return Err(Error::InaccessibleObjectError($source_object_pk).into());
+                    }
                     let group_pks = added_group_access
                         .iter()
+                        .filter(|g| {
+                            !previous_group_access
+                                .iter()
+                                .any(|a| a.fk_granted_group == g.group_pk)
+                        })
                         .map(|g| g.group_pk)
                         .collect::<Vec<_>>();
-                    report_inaccessible_group_pks(&group_pks, $user, $connection).await?;
+                    if !group_pks.is_empty() {
+                        report_inaccessible_group_pks(&group_pks, $user, $connection).await?;
+                    }
 
                     let new_object_group_access = added_group_access
                         .iter()
@@ -323,7 +324,10 @@ macro_rules! handle_object_group_access_update {
                             $group_access_relation_table::fk_granted_group,
                         ))
                         .do_update()
-                        .set($group_access_relation_table::write.eq(excluded($group_access_relation_table::write)))
+                        .set(
+                            $group_access_relation_table::write
+                                .eq(excluded($group_access_relation_table::write)),
+                        )
                         .execute($connection)
                         .await
                         .map_err(retry_on_constraint_violation)?;
@@ -338,11 +342,17 @@ macro_rules! handle_object_group_access_update {
 
             removed_groups |= if let Some(ref removed_group_access) = $removed_group_access {
                 if !removed_group_access.is_empty() {
+                    if !$can_manage_access {
+                        return Err(Error::InaccessibleObjectError($source_object_pk).into());
+                    }
                     let row_count = diesel::delete(
                         $group_access_relation_table::table.filter(
-                            $group_access_relation_table::$fk_source_object.eq($source_object_pk).and(
-                                $group_access_relation_table::fk_granted_group.eq_any(removed_group_access),
-                            ),
+                            $group_access_relation_table::$fk_source_object
+                                .eq($source_object_pk)
+                                .and(
+                                    $group_access_relation_table::fk_granted_group
+                                        .eq_any(removed_group_access),
+                                ),
                         ),
                     )
                     .execute($connection)
@@ -377,6 +387,7 @@ macro_rules! handle_object_group_access_update {
             } else {
                 None
             }
+        }
     }};
 }
 
@@ -424,7 +435,6 @@ pub async fn edit_post_handler(
     dedup_vec_optional(&mut request.removed_tag_pks);
     dedup_vec_optional(&mut request.added_tag_pks);
     dedup_vec_optional(&mut request.added_tags);
-    dedup_vec_optional(&mut request.removed_group_access);
     dedup_vec_optional(&mut request.group_access_overwrite);
     dedup_vec_optional(&mut request.added_group_access);
     dedup_vec_optional(&mut request.removed_group_access);
@@ -464,10 +474,25 @@ pub async fn update_post(
     let curr_post = perms::load_post_secured(post_pk, connection, Some(user))
         .await?
         .post;
-    if !curr_post.is_editable(Some(user), connection).await? {
+    let EditPermissions {
+        is_editable,
+        can_manage_access,
+    } = curr_post
+        .get_edit_permissions(Some(user), connection)
+        .await?;
+    if !is_editable {
         return Err(TransactionRuntimeError::Rollback(
             Error::InaccessibleObjectError(post_pk),
         ));
+    }
+
+    let public = request.is_public.unwrap_or(curr_post.public);
+    let public_edit = request.public_edit.unwrap_or(curr_post.public_edit);
+    if public != curr_post.public || public_edit != curr_post.public_edit {
+        if !can_manage_access {
+            return Err(Error::InaccessibleObjectError(post_pk).into());
+        }
+        super::validate_post_visibility(public, public_edit)?;
     }
 
     let previous_tags = handle_object_tag_update!(
@@ -492,6 +517,7 @@ pub async fn update_post(
         request.group_access_overwrite,
         request.added_group_access,
         request.removed_group_access,
+        can_manage_access,
         &user,
         connection
     );
@@ -663,7 +689,6 @@ pub async fn edit_post_collection_handler(
     dedup_vec_optional(&mut request.removed_tag_pks);
     dedup_vec_optional(&mut request.added_tag_pks);
     dedup_vec_optional(&mut request.added_tags);
-    dedup_vec_optional(&mut request.removed_group_access);
     dedup_vec_optional(&mut request.group_access_overwrite);
     dedup_vec_optional(&mut request.added_group_access);
     dedup_vec_optional(&mut request.removed_group_access);
@@ -706,10 +731,13 @@ pub async fn update_post_collection(
         perms::load_post_collection_secured(post_collection_pk, connection, Some(user))
             .await?
             .post_collection;
-    if !curr_post_collection
-        .is_editable(Some(user), connection)
-        .await?
-    {
+    let EditPermissions {
+        is_editable,
+        can_manage_access,
+    } = curr_post_collection
+        .get_edit_permissions(Some(user), connection)
+        .await?;
+    if !is_editable {
         return Err(TransactionRuntimeError::Rollback(
             Error::InaccessibleObjectError(post_collection_pk),
         ));
@@ -717,6 +745,17 @@ pub async fn update_post_collection(
 
     if let Some(ref added_post_pks) = request.added_post_pks {
         report_inaccessible_post_pks(added_post_pks, user, connection).await?
+    }
+
+    let public = request.is_public.unwrap_or(curr_post_collection.public);
+    let public_edit = request
+        .public_edit
+        .unwrap_or(curr_post_collection.public_edit);
+    if public != curr_post_collection.public || public_edit != curr_post_collection.public_edit {
+        if !can_manage_access {
+            return Err(Error::InaccessibleObjectError(post_collection_pk).into());
+        }
+        super::validate_post_visibility(public, public_edit)?;
     }
 
     let previous_tags = handle_object_tag_update!(
@@ -741,6 +780,7 @@ pub async fn update_post_collection(
         request.group_access_overwrite,
         request.added_group_access,
         request.removed_group_access,
+        can_manage_access,
         &user,
         connection
     );
