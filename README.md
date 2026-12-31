@@ -62,13 +62,23 @@ POSTGRES_PASSWORD=postgres
 POSTGRES_DB=filebroker
 ```
 
-You may also create a `.env.local` file to override variables for local development and a `.env.docker` file for docker-specific overrides
-to make switching between docker and bare metal easier for local development easier (e.g. using `FILEBROKER_DATABASE_URL=postgres://postgres:postgres@localhost:5432/filebroker` in `.env.secret`
-for bare metal postgres and `FILEBROKER_DATABASE_URL=postgres://postgres:postgres@filebroker-db:5432/filebroker` in `.env.docker` for the postgres docker container hostname).
-Env files are loaded in the following order: 1. `.env.docker` (only for docker) 2. `.env.local` 3. `.env.secret` 4. `.env` and the variables present in these
-files do not override existing variables, meaning the first occurrence of the variable is applied as long as the variable
-does not already exist in the process environment (e.g. when set via CLI or injected into the process env by docker). Docker compose
-lists the files in opposite order because it overrides existing variables instead and writes them to the process environment.
+Use the optional `.env.local` file for local overrides and `.env.docker` for Docker-specific overrides.
+For example, set the database hostname in `FILEBROKER_DATABASE_URL` to `localhost` in `.env.secret` and
+to `filebroker-db` in `.env.docker` when using the Compose database.
+
+| Startup method | Files read in order | When multiple files define the same variable |
+| --- | --- | --- |
+| Native Rust server (dotenvy) | `.env.local` → `.env.secret` → `.env` | First definition wins |
+| Local and production deployment scripts (Docker Compose) | `.env` → `.env.secret` → `.env.local` → `.env.docker` | Last definition wins |
+
+Both methods give `.env.local` priority over `.env.secret` and `.env`. For Docker, `.env.docker` overrides all three.
+The Rust server preserves variables already set in its process environment and never reads `.env.docker` itself.
+
+Both deployment scripts pass the files to Compose with `--env-file` for interpolation. Exported shell variables
+take precedence over those files during interpolation. The Compose services also use `env_file` in the same
+order to populate the container environment. Explicit service `environment` entries such as `FILEBROKER_API_PORT`
+override `env_file` values. Running `docker compose` directly without the scripts or equivalent `--env-file`
+flags uses only `.env` by default for interpolation.
 
 The following variables are available:
 
@@ -76,7 +86,12 @@ The following variables are available:
 
 `FILEBROKER_JWT_SECRET` (mandatory, u64): Secret unsigned 64 bit integer used to generate JWTs.
 
-`FILEBROKER_API_PORT` (mandatory, u16): Port on which to host the API server, changing this requires adjustments to the nginx configuration.
+`FILEBROKER_API_PORT` (mandatory, u16): Port on which the API server listens. Both Compose configurations default to `8080`
+and forward the same port on the Docker host to port `80` in the nginx container.
+Both publish the port only on the host's IPv4 loopback interface (`127.0.0.1`).
+For local development, open `http://localhost:8080` in the host browser, substituting your configured port.
+In production, the host's edge nginx forwards requests to the container through this loopback port.
+If you change the port, check the reverse proxy upstream and any explicit `FILEBROKER_HOST_BASE_PATH` setting.
 
 `FILEBROKER_MAX_DB_CONNECTIONS` (optional, u32): Maximum size of the DB connection pool, defaults to 25.
 

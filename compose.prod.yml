@@ -18,6 +18,9 @@ services:
 
     env_file: *env-files
 
+    environment:
+      FILEBROKER_API_PORT: "${FILEBROKER_API_PORT:-8080}"
+
     healthcheck:
       test:
         - CMD-SHELL
@@ -40,6 +43,9 @@ services:
     stop_grace_period: 4h
 
     env_file: *env-files
+
+    environment:
+      FILEBROKER_API_PORT: "${FILEBROKER_API_PORT:-8080}"
 
     healthcheck:
       test:
@@ -75,7 +81,7 @@ services:
         condition: service_healthy
 
     ports:
-      - "127.0.0.1:8080:80"
+      - "127.0.0.1:${FILEBROKER_API_PORT:-8080}:80"
 
     volumes:
       - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
