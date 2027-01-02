@@ -23,12 +23,8 @@ use crate::{
 use tokio_util::task::TaskTracker;
 
 pub static TASK_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
-    let task_pool_worker_count = std::env::var("FILEBROKER_TASK_POOL_WORKER_COUNT")
-        .map(|s| {
-            s.parse::<usize>()
-                .expect("FILEBROKER_TASK_POOL_WORKER_COUNT invalid")
-        })
-        .unwrap_or(4);
+    let task_pool_worker_count =
+        crate::non_zero_usize_env("FILEBROKER_TASK_POOL_WORKER_COUNT").unwrap_or(4);
     rusty_pool::Builder::new()
         .core_size(task_pool_worker_count)
         .max_size(task_pool_worker_count)

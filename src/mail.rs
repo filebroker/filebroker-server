@@ -63,23 +63,16 @@ pub static TEMPLATES: LazyLock<Tera> = LazyLock::new(|| {
     tera
 });
 
-pub static MAILS_PER_HOUR_LIMIT: LazyLock<u32> = LazyLock::new(|| {
+pub static MAILS_PER_HOUR_LIMIT: LazyLock<NonZeroU32> = LazyLock::new(|| {
     std::env::var("FILEBROKER_MAILS_PER_HOUR_LIMIT")
-        .map(|limit| {
-            limit
-                .parse()
-                .expect("FILEBROKER_MAILS_PER_HOUR_LIMIT invalid")
-        })
-        .unwrap_or(120)
+        .unwrap_or_else(|_| String::from("120"))
+        .parse()
+        .expect("FILEBROKER_MAILS_PER_HOUR_LIMIT must be a positive integer")
 });
 
 pub static RATE_LIMITER: LazyLock<
     RateLimiter<NotKeyed, InMemoryState, DefaultClock, NoOpMiddleware>,
-> = LazyLock::new(|| {
-    RateLimiter::direct(Quota::per_hour(
-        NonZeroU32::new(*MAILS_PER_HOUR_LIMIT).expect("FILEBROKER_MAILS_PER_HOUR_LIMIT invalid"),
-    ))
-});
+> = LazyLock::new(|| RateLimiter::direct(Quota::per_hour(*MAILS_PER_HOUR_LIMIT)));
 
 pub fn mail_enabled() -> bool {
     !(MAIL_SENDER_ADDRESS.is_none()

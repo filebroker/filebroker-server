@@ -11,7 +11,7 @@ use rusty_pool::ThreadPool;
 use std::{collections::HashSet, sync::LazyLock};
 use tokio::sync::Semaphore;
 
-use crate::{CONCURRENT_VIDEO_TRANSCODE_LIMIT, error::Error};
+use crate::{error::Error, non_zero_usize_env};
 
 const NETWORK_IO_TIMEOUT_US: &str = "60000000";
 
@@ -22,23 +22,15 @@ pub static ENCODE_POOL: LazyLock<ThreadPool> = LazyLock::new(|| {
 });
 
 pub static VIDEO_TRANSCODE_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| {
-    let limit = CONCURRENT_VIDEO_TRANSCODE_LIMIT.unwrap_or_else(|| {
-        let num_cpus = num_cpus::get();
-        (num_cpus / 2).clamp(1, 8)
-    });
+    let limit = non_zero_usize_env("FILEBROKER_CONCURRENT_VIDEO_TRANSCODE_LIMIT")
+        .unwrap_or_else(|| (num_cpus::get() / 2).clamp(1, 8));
     log::info!("CONCURRENT_VIDEO_TRANSCODE_LIMIT set to {limit}");
     Semaphore::new(limit)
 });
 
 pub static VIDEO_PREVIEW_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| {
-    let limit = std::env::var("FILEBROKER_CONCURRENT_VIDEO_PREVIEW_LIMIT")
-        .map(|value| {
-            value
-                .parse::<std::num::NonZeroUsize>()
-                .expect("FILEBROKER_CONCURRENT_VIDEO_PREVIEW_LIMIT must be a positive integer")
-                .get()
-        })
-        .unwrap_or_else(|_| num_cpus::get() * 2);
+    let limit = non_zero_usize_env("FILEBROKER_CONCURRENT_VIDEO_PREVIEW_LIMIT")
+        .unwrap_or_else(|| num_cpus::get() * 2);
     log::info!("CONCURRENT_VIDEO_PREVIEW_LIMIT set to {limit}");
     Semaphore::new(limit)
 });

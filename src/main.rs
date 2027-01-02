@@ -60,12 +60,17 @@ pub static PG_ENABLE_SSL: LazyLock<bool> = LazyLock::new(|| {
         .unwrap_or_default()
 });
 
-pub static MAX_DB_CONNECTIONS: LazyLock<usize> = LazyLock::new(|| {
-    std::env::var("FILEBROKER_MAX_DB_CONNECTIONS")
-        .unwrap_or_else(|_| String::from("25"))
-        .parse::<usize>()
-        .expect("FILEBROKER_MAX_DB_CONNECTIONS is not a valid usize")
-});
+fn non_zero_usize_env(name: &str) -> Option<usize> {
+    std::env::var(name).ok().map(|value| {
+        value
+            .parse::<std::num::NonZeroUsize>()
+            .unwrap_or_else(|_| panic!("{name} must be a positive integer"))
+            .get()
+    })
+}
+
+pub static MAX_DB_CONNECTIONS: LazyLock<usize> =
+    LazyLock::new(|| non_zero_usize_env("FILEBROKER_MAX_DB_CONNECTIONS").unwrap_or(25));
 
 pub static CONNECTION_POOL: LazyLock<Pool<AsyncPgConnection>> = LazyLock::new(|| {
     let database_connection_manager = if *PG_ENABLE_SSL {
@@ -112,15 +117,6 @@ pub static API_BASE_URL: LazyLock<Url> = LazyLock::new(|| {
         })
 });
 
-pub static CONCURRENT_VIDEO_TRANSCODE_LIMIT: LazyLock<Option<usize>> = LazyLock::new(|| {
-    std::env::var("FILEBROKER_CONCURRENT_VIDEO_TRANSCODE_LIMIT")
-        .map(|v| {
-            v.parse::<usize>()
-                .expect("FILEBROKER_CONCURRENT_VIDEO_TRANSCODE_LIMIT is not a valid usize")
-        })
-        .ok()
-});
-
 pub static HOST_BASE_PATH: LazyLock<Option<String>> =
     LazyLock::new(|| std::env::var("FILEBROKER_HOST_BASE_PATH").ok());
 pub static PG_SSL_CERT_PATH: LazyLock<Option<String>> =
@@ -160,12 +156,14 @@ fn main() {
     LazyLock::force(&JWT_SECRET);
     LazyLock::force(&PORT);
     LazyLock::force(&API_BASE_URL);
-    LazyLock::force(&CONCURRENT_VIDEO_TRANSCODE_LIMIT);
     LazyLock::force(&mail::TEMPLATES);
     LazyLock::force(&mail::MAILS_PER_HOUR_LIMIT);
     LazyLock::force(&mail::RATE_LIMITER);
 
     setup_logger();
+    LazyLock::force(&data::encode::VIDEO_TRANSCODE_SEMAPHORE);
+    LazyLock::force(&data::encode::VIDEO_PREVIEW_SEMAPHORE);
+    LazyLock::force(&task::TASK_POOL);
 
     #[cfg(feature = "auto_migration")]
     {

@@ -93,7 +93,7 @@ For local development, open `http://localhost:8080` in the host browser, substit
 In production, the host's edge nginx forwards requests to the container through this loopback port.
 If you change the port, check the reverse proxy upstream and any explicit `FILEBROKER_HOST_BASE_PATH` setting.
 
-`FILEBROKER_MAX_DB_CONNECTIONS` (optional, u32): Maximum size of the DB connection pool, defaults to 25.
+`FILEBROKER_MAX_DB_CONNECTIONS` (optional, non-zero usize): Maximum size of the DB connection pool, defaults to 25.
 
 `FILEBROKER_CERT_PATH` (optional, string): Path to the SSL cert file for HTTPS.
 
@@ -102,13 +102,13 @@ If you change the port, check the reverse proxy upstream and any explicit `FILEB
 `FILEBROKER_API_BASE_URL` (optional, string): Path to the API used for external process that need to access the API, like ffmpeg.
 Defaults to `[https|http]://localhost:{FILEBROKER_API_PORT}/` using https if a `FILEBROKER_CERT_PATH` is specified.
 
-`FILEBROKER_CONCURRENT_VIDEO_TRANSCODE_LIMIT` (optional, usize): Maximum number of videos to be transcoded with ffmpeg concurrently.
+`FILEBROKER_CONCURRENT_VIDEO_TRANSCODE_LIMIT` (optional, non-zero usize): Maximum number of videos to be transcoded with ffmpeg concurrently.
 Defaults to the number of CPUs / 2 or a maximum of 8.
 
-`FILEBROKER_CONCURRENT_VIDEO_PREVIEW_LIMIT` (optional, non-zero usize) limits concurrent video preview jobs per server instance.
+`FILEBROKER_CONCURRENT_VIDEO_PREVIEW_LIMIT` (optional, non-zero usize): Limits concurrent video preview jobs per server instance.
 The default is twice the number of available logical CPUs. HLS transcoding has a separate limit.
 
-`FILEBROKER_TASK_POOL_WORKER_COUNT` (optional, usize): Number of worker threads in the pool for scheduled background tasks.
+`FILEBROKER_TASK_POOL_WORKER_COUNT` (optional, non-zero usize): Number of worker threads in the pool for scheduled background tasks.
 Defaults to 4.
 
 `FILEBROKER_DISABLE_GENERATE_MISSING_HLS_STREAMS` (optional, boolean): Disable HLS transcoding for videos. Note that this
@@ -139,7 +139,7 @@ missing video previews. Previews for videos uploaded directly to this server wil
 
 `FILEBROKER_SMTP_PASSWORD` (optional, string): The password to authenticate to the SMTP host with, required to send mails.
 
-`FILEBROKER_MAILS_PER_HOUR_LIMIT` (optional, u32): The rate limit for maximum number of mails sent per hour, defaults to 120.
+`FILEBROKER_MAILS_PER_HOUR_LIMIT` (optional, non-zero u32): The rate limit for maximum number of mails sent per hour, defaults to 120.
 
 `FILEBROKER_DKIM_KEY_PATH` (optional, string): Path to the DKIM private key to sign emails with. Only necessary if you manage DKIM yourself,
 if you send your mails through an SMTP relay that manages DKIM for you this is redundant.
