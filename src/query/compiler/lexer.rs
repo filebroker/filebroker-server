@@ -1,12 +1,9 @@
-use std::cmp::Ordering;
-use std::convert::TryFrom;
-use std::fmt;
-use std::mem;
-
 use super::Error;
 use super::INTEGER_LIMIT;
 use super::Location;
 use super::Log;
+
+use std::{cmp::Ordering, convert::TryFrom, fmt, mem, str::FromStr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tag {
@@ -67,10 +64,10 @@ impl TryFrom<char> for Tag {
     }
 }
 
-impl TryFrom<&str> for Tag {
-    type Error = ();
+impl FromStr for Tag {
+    type Err = ();
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         if value.eq_ignore_ascii_case("AND") {
             Ok(Tag::And)
         } else if value.eq_ignore_ascii_case("OR") {
@@ -462,7 +459,7 @@ impl State {
                     start: self.conception_idx,
                     end: pos,
                 };
-                if let Ok(tag) = <Tag as TryFrom<&str>>::try_from(&val) {
+                if let Ok(tag) = Tag::from_str(&val) {
                     token_stream.push(Token {
                         location,
                         parsed_token: ParsedToken::StaticToken(tag),
