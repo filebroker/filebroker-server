@@ -2,6 +2,7 @@ pub mod avatar;
 pub mod hls;
 pub mod metadata;
 pub mod output;
+pub mod preview;
 pub mod probe;
 pub mod thumb;
 
@@ -26,6 +27,19 @@ pub static VIDEO_TRANSCODE_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| {
         (num_cpus / 2).clamp(1, 8)
     });
     log::info!("CONCURRENT_VIDEO_TRANSCODE_LIMIT set to {limit}");
+    Semaphore::new(limit)
+});
+
+pub static VIDEO_PREVIEW_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| {
+    let limit = std::env::var("FILEBROKER_CONCURRENT_VIDEO_PREVIEW_LIMIT")
+        .map(|value| {
+            value
+                .parse::<std::num::NonZeroUsize>()
+                .expect("FILEBROKER_CONCURRENT_VIDEO_PREVIEW_LIMIT must be a positive integer")
+                .get()
+        })
+        .unwrap_or_else(|_| num_cpus::get() * 2);
+    log::info!("CONCURRENT_VIDEO_PREVIEW_LIMIT set to {limit}");
     Semaphore::new(limit)
 });
 

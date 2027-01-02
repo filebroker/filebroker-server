@@ -47,6 +47,15 @@ pub static DISABLE_GENERATE_MISSING_HLS_STREAMS: LazyLock<bool> = LazyLock::new(
         .unwrap_or(false)
 });
 
+pub static DISABLE_GENERATE_MISSING_VIDEO_PREVIEWS: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var("FILEBROKER_DISABLE_GENERATE_MISSING_VIDEO_PREVIEWS")
+        .map(|s| {
+            s.parse::<bool>()
+                .expect("FILEBROKER_DISABLE_GENERATE_MISSING_VIDEO_PREVIEWS is invalid")
+        })
+        .unwrap_or(false)
+});
+
 pub static DISABLE_GENERATE_MISSING_THUMBNAILS: LazyLock<bool> = LazyLock::new(|| {
     std::env::var("FILEBROKER_DISABLE_GENERATE_MISSING_THUMBNAILS")
         .map(|s| {
@@ -170,6 +179,11 @@ pub fn clear_old_object_locks(tokio_handle: Handle) -> Result<(), Error> {
             // clear locks older than 1 hour in case a task failed to release them due to unexpected termination
             // locks are refreshed every minute, so locks older than 1 hour should be considered stale
             diesel::sql_query("UPDATE s3_object SET hls_locked_at = NULL WHERE hls_locked_at < NOW() - interval '1 hour'")
+                .execute(connection)
+                .await
+                .map_err(retry_on_serialization_failure)?;
+
+            diesel::sql_query("UPDATE s3_object SET preview_locked_at = NULL WHERE preview_locked_at < NOW() - interval '1 hour'")
                 .execute(connection)
                 .await
                 .map_err(retry_on_serialization_failure)?;

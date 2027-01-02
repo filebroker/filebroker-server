@@ -617,8 +617,11 @@ async fn load_post_with_window(
                     title: post_collection.post_collection.title,
                     creation_timestamp: post_collection.post_collection.creation_timestamp,
                     create_user: post_collection.create_user.into(),
+                    thumbnail_object_key: post_collection
+                        .poster_object
+                        .as_ref()
+                        .and_then(|poster| poster.thumbnail_object_key.clone()),
                     poster_object: post_collection.poster_object.map(|p| p.into()),
-                    thumbnail_object_key: post_collection.post_collection.poster_object_key,
                     public: post_collection.post_collection.public,
                     public_edit: post_collection.post_collection.public_edit,
                     description: post_collection.post_collection.description,
@@ -1182,6 +1185,9 @@ pub fn prepare_query_parameters(
                     String::from(
                         "post_s3_object.thumbnail_disabled AS post_s3_object_thumbnail_disabled",
                     ),
+                    String::from(
+                        "post_s3_object.preview_object_key AS post_s3_object_preview_object_key",
+                    ),
                     String::from("post_s3_object.object_type AS post_s3_object_object_type"),
                     String::from(
                         "s3_object_metadata.object_key AS post_s3_object_metadata_object_key",
@@ -1381,6 +1387,9 @@ pub fn prepare_query_parameters(
                     String::from(
                         "poster_object.thumbnail_disabled AS post_collection_poster_thumbnail_disabled",
                     ),
+                    String::from(
+                        "poster_object.preview_object_key AS post_collection_poster_preview_object_key",
+                    ),
                     String::from("poster_object.object_type AS post_collection_poster_object_type"),
                     String::from("create_user.pk AS post_collection_create_user_pk"),
                     String::from("create_user.user_name AS post_collection_create_user_user_name"),
@@ -1520,6 +1529,9 @@ pub fn prepare_query_parameters(
                 String::from(
                     "post_s3_object.thumbnail_disabled AS post_s3_object_thumbnail_disabled",
                 ),
+                String::from(
+                    "post_s3_object.preview_object_key AS post_s3_object_preview_object_key",
+                ),
                 String::from("post_s3_object.object_type AS post_s3_object_object_type"),
                 String::from("s3_object_metadata.object_key AS post_s3_object_metadata_object_key"),
                 String::from("s3_object_metadata.file_type AS post_s3_object_metadata_file_type"),
@@ -1636,6 +1648,9 @@ pub fn prepare_query_parameters(
                 ),
                 String::from(
                     "poster_object.thumbnail_disabled AS post_collection_poster_thumbnail_disabled",
+                ),
+                String::from(
+                    "poster_object.preview_object_key AS post_collection_poster_preview_object_key",
                 ),
                 String::from("poster_object.object_type AS post_collection_poster_object_type"),
                 String::from("post_collection_create_user.pk AS post_collection_create_user_pk"),

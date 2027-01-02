@@ -22,7 +22,7 @@ use crate::{
     schema::{
         broker, broker_access, deferred_s3_object_deletion, hls_stream, post, post_collection,
         post_collection_group_access, post_collection_item, post_collection_tag, post_group_access,
-        post_tag, s3_object,
+        post_tag, s3_object, video_preview_sprite,
     },
     util::dedup_vec,
 };
@@ -276,30 +276,44 @@ pub async fn delete_s3_objects(
         .iter()
         .filter_map(|s3_object| s3_object.hls_master_playlist.as_ref())
         .collect::<Vec<_>>();
+    let preview_indices = deleted_objects
+        .iter()
+        .filter_map(|object| object.preview_object_key.as_ref())
+        .collect::<Vec<_>>();
+    // Select the sprite keys before deleting the indices cascades to video_preview_sprite.
+    let preview_sprites = video_preview_sprite::table
+        .filter(video_preview_sprite::preview_object_key.eq_any(&preview_indices))
+        .select(video_preview_sprite::sprite_object_key);
+
     let mut deleted_related_objects: Vec<S3Object> = diesel::delete(s3_object::table)
         .filter(
             s3_object::object_key
                 .eq_any(&thumbnails_to_del)
-                .or(s3_object::object_key.eq_any(&hls_master_playlists_to_del)),
+                .or(s3_object::object_key.eq_any(&hls_master_playlists_to_del))
+                .or(s3_object::object_key.eq_any(&preview_indices))
+                .or(s3_object::object_key.eq_any(preview_sprites)),
         )
         .get_results::<S3Object>(connection)
         .await?;
 
     deleted_objects.append(&mut deleted_related_objects);
 
-    let deferred_s3_objects_deletions = deleted_objects
-        .iter()
-        .map(|deleted_object| DeferredS3ObjectDeletion {
-            object_key: deleted_object.object_key.clone(),
-            locked_at: None,
-            fail_count: None,
-            fk_broker: deleted_object.fk_broker,
-        })
-        .collect::<Vec<_>>();
-    diesel::insert_into(deferred_s3_object_deletion::table)
-        .values(deferred_s3_objects_deletions)
-        .execute(connection)
-        .await?;
+    // A single video can contribute hundreds of sprites. Bound the bind count per insert.
+    for chunk in deleted_objects.chunks(1000) {
+        let deletions = chunk
+            .iter()
+            .map(|object| DeferredS3ObjectDeletion {
+                object_key: object.object_key.clone(),
+                locked_at: None,
+                fail_count: None,
+                fk_broker: object.fk_broker,
+            })
+            .collect::<Vec<_>>();
+        diesel::insert_into(deferred_s3_object_deletion::table)
+            .values(deletions)
+            .execute(connection)
+            .await?;
+    }
 
     // derived avatars from deleted objects can stay but need to be unlinked
     let deleted_object_keys = deleted_objects

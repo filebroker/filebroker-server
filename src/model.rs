@@ -378,6 +378,9 @@ pub struct PostS3Object {
     #[diesel(sql_type = Bool)]
     #[diesel(column_name = "post_s3_object_thumbnail_disabled")]
     pub thumbnail_disabled: bool,
+    #[diesel(sql_type = Nullable<Varchar>)]
+    #[diesel(column_name = "post_s3_object_preview_object_key")]
+    pub preview_object_key: Option<String>,
     #[diesel(sql_type = crate::schema::sql_types::ObjectType)]
     #[diesel(column_name = "post_s3_object_object_type")]
     pub object_type: ObjectType,
@@ -402,6 +405,7 @@ impl From<S3Object> for PostS3Object {
             hls_fail_count: value.hls_fail_count,
             thumbnail_fail_count: value.thumbnail_fail_count,
             thumbnail_disabled: value.thumbnail_disabled,
+            preview_object_key: value.preview_object_key,
             object_type: value.object_type,
         }
     }
@@ -759,6 +763,9 @@ pub struct PostCollectionPosterS3Object {
     #[diesel(sql_type = Bool)]
     #[diesel(column_name = "post_collection_poster_thumbnail_disabled")]
     pub thumbnail_disabled: bool,
+    #[diesel(sql_type = Nullable<Varchar>)]
+    #[diesel(column_name = "post_collection_poster_preview_object_key")]
+    pub preview_object_key: Option<String>,
     #[diesel(sql_type = crate::schema::sql_types::ObjectType)]
     #[diesel(column_name = "post_collection_poster_object_type")]
     pub object_type: ObjectType,
@@ -783,6 +790,7 @@ impl From<S3Object> for PostCollectionPosterS3Object {
             hls_fail_count: value.hls_fail_count,
             thumbnail_fail_count: value.thumbnail_fail_count,
             thumbnail_disabled: value.thumbnail_disabled,
+            preview_object_key: value.preview_object_key,
             object_type: value.object_type,
         }
     }
@@ -1459,6 +1467,10 @@ pub struct S3Object {
     pub metadata_fail_count: Option<i32>,
     pub derived_from: Option<String>,
     pub object_type: ObjectType,
+    pub preview_object_key: Option<String>,
+    pub preview_locked_at: Option<DateTime<Utc>>,
+    pub preview_fail_count: Option<i32>,
+    pub preview_disabled: bool,
 }
 
 #[derive(Clone, diesel::types::Enum, Debug, QueryId, Serialize)]
@@ -1471,6 +1483,17 @@ pub enum ObjectType {
     HlsPlaylist,
     HlsSegment,
     Avatar,
+    PreviewIndex,
+    PreviewSprite,
+}
+
+#[derive(Associations, Debug, Clone, Identifiable, Insertable, Queryable, Serialize)]
+#[diesel(belongs_to(S3Object, foreign_key = preview_object_key))]
+#[diesel(table_name = video_preview_sprite)]
+#[diesel(primary_key(sprite_object_key))]
+pub struct VideoPreviewSprite {
+    pub sprite_object_key: String,
+    pub preview_object_key: String,
 }
 
 #[derive(Associations, Debug, Clone, Identifiable, Insertable, Queryable, Serialize)]

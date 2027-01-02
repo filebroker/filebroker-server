@@ -1,17 +1,21 @@
 use crate::data::create_bucket;
-use crate::data::encode::{SUBMITTED_HLS_TRANSCODINGS, VIDEO_TRANSCODE_SEMAPHORE};
 use crate::data::encode::{
-    hls::generate_hls_playlist, metadata::load_object_metadata, thumb::generate_thumbnail,
+    SUBMITTED_HLS_TRANSCODINGS, VIDEO_PREVIEW_SEMAPHORE, VIDEO_TRANSCODE_SEMAPHORE,
+};
+use crate::data::encode::{
+    hls::generate_hls_playlist, metadata::load_object_metadata, preview::generate_video_preview,
+    thumb::generate_thumbnail,
 };
 use crate::error::Error;
 use crate::model::{Broker, DeferredS3ObjectDeletion, S3Object, User};
 use crate::schema::{broker, deferred_s3_object_deletion, registered_user};
 use crate::task::{
     DISABLE_GENERATE_MISSING_HLS_STREAMS, DISABLE_GENERATE_MISSING_THUMBNAILS,
-    DISABLE_LOAD_MISSING_METADATA, IS_SHUTDOWN, LockedObjectsTaskSentinel,
+    DISABLE_GENERATE_MISSING_VIDEO_PREVIEWS, DISABLE_LOAD_MISSING_METADATA, IS_SHUTDOWN,
+    LockedObjectsTaskSentinel,
 };
 use crate::{acquire_db_connection, retry_on_serialization_failure, run_serializable_transaction};
-use diesel::sql_types::{Array, VarChar};
+use diesel::sql_types::{Array, BigInt, VarChar};
 use diesel::{ExpressionMethods, QueryDsl};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use s3::Bucket;
@@ -142,6 +146,90 @@ pub fn generate_missing_hls_streams(tokio_handle: Handle) -> Result<(), Error> {
 
         Ok(())
     })
+}
+
+pub fn generate_missing_video_previews(tokio_handle: Handle) -> Result<(), Error> {
+    if *DISABLE_GENERATE_MISSING_VIDEO_PREVIEWS {
+        log::info!("generate_missing_video_previews disabled");
+        return Ok(());
+    }
+
+    tokio_handle.block_on(async {
+        // Advance by primary key so a failed video is attempted only once per run.
+        let mut last_key = String::new();
+        while !IS_SHUTDOWN.load(Ordering::Relaxed) {
+            let mut connection = acquire_db_connection().await?;
+            let batch_size = VIDEO_PREVIEW_SEMAPHORE.available_permits().clamp(1, 25) as i64;
+            let objects = run_serializable_transaction(&mut connection, async |connection| {
+                diesel::sql_query("
+                    WITH candidates AS (
+                        SELECT obj.object_key FROM s3_object obj
+                        WHERE obj.object_key > $1
+                          AND obj.object_type = 'original'
+                          AND obj.mime_type LIKE 'video/%'
+                          AND NOT obj.preview_disabled
+                          AND obj.preview_object_key IS NULL
+                          AND obj.preview_locked_at IS NULL
+                          AND (obj.preview_fail_count IS NULL OR obj.preview_fail_count < 3)
+                          AND EXISTS (SELECT 1 FROM post WHERE s3_object = obj.object_key)
+                        ORDER BY obj.object_key
+                        LIMIT $2
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    UPDATE s3_object SET preview_locked_at = NOW()
+                    WHERE object_key IN (SELECT object_key FROM candidates)
+                    RETURNING *")
+                    .bind::<VarChar, _>(&last_key)
+                    .bind::<BigInt, _>(batch_size)
+                    .load::<S3Object>(connection)
+                    .await
+                    .map_err(retry_on_serialization_failure)
+            }).await?;
+            drop(connection);
+
+            let Some(max_key) = objects.iter().map(|obj| &obj.object_key).max() else {
+                break;
+            };
+            last_key.clone_from(max_key);
+            let _locks = LockedObjectsTaskSentinel::new(
+                "preview_locked_at",
+                objects.iter().map(|obj| obj.object_key.clone()).collect(),
+                &tokio_handle,
+            ).await;
+
+            log::info!("Generating {} missing video previews", objects.len());
+            let results = futures::future::join_all(objects.iter().map(generate_missing_video_preview)).await;
+            for (object, result) in objects.iter().zip(results) {
+                if let Err(e) = result {
+                    log::error!("Failed to generate video preview for {}: {e}", object.object_key);
+                    if !IS_SHUTDOWN.load(Ordering::Relaxed) {
+                        let mut connection = acquire_db_connection().await?;
+                        diesel::sql_query("UPDATE s3_object SET preview_fail_count = COALESCE(preview_fail_count, 0) + 1 WHERE object_key = $1")
+                            .bind::<VarChar, _>(&object.object_key)
+                            .execute(&mut connection).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+async fn generate_missing_video_preview(object: &S3Object) -> Result<(), Error> {
+    if IS_SHUTDOWN.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let file_id = Path::new(&object.object_key)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| Uuid::parse_str(stem).ok())
+        .ok_or_else(|| {
+            Error::InvalidFileError(format!("Invalid video object key: {}", object.object_key))
+        })?;
+    let mut connection = acquire_db_connection().await?;
+    let (bucket, _) = load_object_broker(object.fk_broker, &mut connection).await?;
+    drop(connection);
+    generate_video_preview(&bucket, object, file_id, true).await
 }
 
 pub fn generate_missing_thumbnails(tokio_handle: Handle) -> Result<(), Error> {
@@ -333,11 +421,10 @@ pub fn load_missing_object_metadata(tokio_handle: Handle) -> Result<(), Error> {
     })
 }
 
-async fn load_object_relations(
+async fn load_object_broker(
     broker_pk: i64,
-    user_pk: i64,
     connection: &mut AsyncPgConnection,
-) -> Result<(Bucket, Broker, User), Error> {
+) -> Result<(Bucket, Broker), Error> {
     let broker = broker::table
         .filter(broker::pk.eq(broker_pk))
         .get_result::<Broker>(connection)
@@ -351,6 +438,15 @@ async fn load_object_relations(
         broker.is_aws_region,
     )?;
 
+    Ok((bucket, broker))
+}
+
+async fn load_object_relations(
+    broker_pk: i64,
+    user_pk: i64,
+    connection: &mut AsyncPgConnection,
+) -> Result<(Bucket, Broker, User), Error> {
+    let (bucket, broker) = load_object_broker(broker_pk, connection).await?;
     let user = registered_user::table
         .filter(registered_user::pk.eq(user_pk))
         .get_result::<User>(connection)

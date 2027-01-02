@@ -10,7 +10,7 @@ use crate::{
     diesel::{ExpressionMethods, NullableExpressionMethods, QueryDsl},
     error::Error,
     model::{
-        Post, PostCollection, PostCollectionGroupAccess, PostGroupAccess, S3Object,
+        ObjectType, Post, PostCollection, PostCollectionGroupAccess, PostGroupAccess, S3Object,
         S3ObjectMetadata, Tag, User, UserPublic,
     },
     perms,
@@ -438,6 +438,7 @@ async fn load_post_collection_poster_object(
         .filter(
             post_collection_item::fk_post_collection
                 .eq(post_collection_pk)
+                .and(s3_object::object_type.eq(ObjectType::Original))
                 .and(s3_object::thumbnail_object_key.is_not_null()),
         )
         .order(post_collection_item::ordinal.asc())

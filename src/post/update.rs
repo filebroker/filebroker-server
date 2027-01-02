@@ -14,7 +14,7 @@ use super::{
     EditPermissions, GroupAccessDefinition, load_post_collection_detailed, load_post_detailed,
     report_inaccessible_group_pks,
 };
-use crate::model::{ApplyAutoTagsTask, is_system_user};
+use crate::model::{ApplyAutoTagsTask, ObjectType, S3Object, is_system_user};
 use crate::tag::auto_matching::{
     create_apply_auto_tags_for_collection_task, create_apply_auto_tags_for_post_task,
     spawn_apply_auto_tags_task,
@@ -38,7 +38,8 @@ use crate::{
         post, post_collection, post_collection_edit_history,
         post_collection_edit_history_group_access, post_collection_edit_history_tag,
         post_collection_group_access, post_collection_item, post_collection_tag, post_edit_history,
-        post_edit_history_group_access, post_edit_history_tag, post_group_access, post_tag, tag,
+        post_edit_history_group_access, post_edit_history_tag, post_group_access, post_tag,
+        s3_object, tag,
     },
     tag::{
         TagUsage, filter_redundant_tags, get_source_object_tag, sanitize_request_tags,
@@ -760,6 +761,21 @@ pub async fn update_post_collection(
             return Err(Error::InaccessibleObjectError(post_collection_pk).into());
         }
         super::validate_post_visibility(public, public_edit)?;
+    }
+
+    if let Some(ref poster_object_key) = request.poster_object_key
+        && !poster_object_key.trim().is_empty()
+    {
+        s3_object::table
+            .filter(
+                s3_object::object_key
+                    .eq(poster_object_key)
+                    .and(s3_object::object_type.eq(ObjectType::Original)),
+            )
+            .first::<S3Object>(connection)
+            .await
+            .optional()?
+            .ok_or_else(|| Error::InvalidEntityReferenceError(poster_object_key.clone()))?;
     }
 
     let previous_tags = handle_object_tag_update!(

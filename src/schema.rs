@@ -487,6 +487,11 @@ diesel::table! {
         #[max_length = 255]
         derived_from -> Nullable<Varchar>,
         object_type -> ObjectType,
+        #[max_length = 255]
+        preview_object_key -> Nullable<Varchar>,
+        preview_locked_at -> Nullable<Timestamptz>,
+        preview_fail_count -> Nullable<Int4>,
+        preview_disabled -> Bool,
     }
 }
 
@@ -799,6 +804,15 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    video_preview_sprite (sprite_object_key) {
+        #[max_length = 255]
+        sprite_object_key -> Varchar,
+        #[max_length = 255]
+        preview_object_key -> Varchar,
+    }
+}
+
 diesel::joinable!(apply_auto_tags_task -> post (post_to_apply));
 diesel::joinable!(apply_auto_tags_task -> post_collection (post_collection_to_apply));
 diesel::joinable!(apply_auto_tags_task -> tag (tag_to_apply));
@@ -927,4 +941,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     user_group_search_index,
     user_group_tag,
     user_preferences,
+    video_preview_sprite,
 );

@@ -497,6 +497,12 @@ fn configure_scheduler() -> Scheduler<Utc> {
     });
     scheduler.every(clokwerk::Interval::Minutes(30)).run(|| {
         task::submit_task(
+            "generate_missing_video_previews",
+            task::object_tasks::generate_missing_video_previews,
+        )
+    });
+    scheduler.every(clokwerk::Interval::Minutes(30)).run(|| {
+        task::submit_task(
             "generate_missing_thumbnails",
             task::object_tasks::generate_missing_thumbnails,
         )

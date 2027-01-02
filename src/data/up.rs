@@ -13,7 +13,8 @@ use crate::broker::is_broker_admin;
 use crate::{
     acquire_db_connection, broker,
     data::encode::{
-        hls::generate_hls_playlist, metadata::load_object_metadata, thumb::generate_thumbnail,
+        hls::generate_hls_playlist, metadata::load_object_metadata,
+        preview::generate_video_preview, thumb::generate_thumbnail,
     },
     diesel::{BoolExpressionMethods, ExpressionMethods},
     error::Error,
@@ -76,7 +77,8 @@ where
             .filter(
                 s3_object::sha256_hash
                     .eq(&hash)
-                    .and(s3_object::fk_broker.eq(broker.pk)),
+                    .and(s3_object::fk_broker.eq(broker.pk))
+                    .and(s3_object::object_type.eq(ObjectType::Original)),
             )
             .limit(1)
             .get_result::<S3Object>(&mut connection)
@@ -153,6 +155,10 @@ where
                 metadata_locked_at: None,
                 metadata_fail_count: None,
                 derived_from: None,
+                preview_object_key: None,
+                preview_locked_at: None,
+                preview_fail_count: None,
+                preview_disabled: false,
                 object_type: ObjectType::Original,
             })
             .get_result::<S3Object>(connection)
@@ -218,6 +224,19 @@ where
             log::error!("Failed to load metadata for '{path}': {e}");
         }
     });
+
+    if is_video {
+        let source = s3_object.clone();
+        let bucket = bucket.clone();
+        task::spawn_background_task(async move {
+            if let Err(e) = generate_video_preview(&bucket, &source, uuid, false).await {
+                log::error!(
+                    "Failed to generate video preview for '{}': {e}",
+                    source.object_key
+                );
+            }
+        });
+    }
 
     let path = s3_object.object_key.clone();
     let bucket_owned = bucket.clone();

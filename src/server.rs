@@ -545,6 +545,11 @@ pub fn build_warp_filter() -> impl Filter<Extract = (impl Reply,), Error = warp:
         .and(warp::filters::path::peek())
         .and_then(data::get_presigned_hls_playlist_handler);
 
+    let get_presigned_preview_index_route = warp::path("get-presigned-preview-index")
+        .and(warp::get())
+        .and(warp::filters::path::peek())
+        .and_then(data::get_presigned_preview_index_handler);
+
     let create_user_avatar_route = warp::path("create-user-avatar")
         .and(warp::post())
         .and(warp::body::json())
@@ -887,7 +892,8 @@ pub fn build_warp_filter() -> impl Filter<Extract = (impl Reply,), Error = warp:
         .or(get_object_metadata_route)
         .or(get_object_route)
         .or(get_object_head_route)
-        .or(get_presigned_hls_playlist_route);
+        .or(get_presigned_hls_playlist_route)
+        .or(get_presigned_preview_index_route);
 
     let broker_routes = create_broker_route
         .or(get_available_brokers_route)

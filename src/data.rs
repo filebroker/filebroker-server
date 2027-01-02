@@ -8,17 +8,17 @@ use crate::{
     data::encode::avatar::generate_avatar,
     diesel::{ExpressionMethods, OptionalExtension},
     error::Error,
-    model::{Broker, S3Object, S3ObjectMetadata, User},
+    model::{Broker, ObjectType, S3Object, S3ObjectMetadata, User},
     perms::{self, PostJoinedS3Object},
     post,
     query::PostDetailed,
     run_serializable_transaction,
-    schema::{broker, s3_object, s3_object_metadata, user_group},
+    schema::{broker, s3_object, s3_object_metadata, user_group, video_preview_sprite},
     util::NOT_BLANK_REGEX,
 };
 use bytes::Bytes;
 use chrono::Utc;
-use diesel::QueryDsl;
+use diesel::{JoinOnDsl, QueryDsl};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use futures::{Stream, TryStreamExt};
 use mime::Mime;
@@ -26,7 +26,10 @@ use mpart_async::server::MultipartStream;
 use ring::digest;
 use s3::{Bucket, Region, creds::Credentials};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet, hash_map::Entry},
+    sync::LazyLock,
+};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use validator::Validate;
@@ -334,76 +337,35 @@ pub async fn get_presigned_hls_playlist_handler(
     let (object, broker) = load_object(object_key, &mut connection).await?;
     drop(connection);
 
-    if *PRESIGNED_GET_EXPIRATION_SECS == 0 || !broker.enable_presigned_get {
-        return Err(warp::reject::custom(Error::BadRequestError(String::from(
-            "Presigned get is disabled",
-        ))));
-    }
-
-    // reject files larger than 16MB as this is unrealistic for real HLS playlists and,
-    // since the whole file is loaded into memory, could be used as an attack vector
-    if object.size_bytes > 16 << 20 {
-        return Err(warp::reject::custom(Error::InternalError(String::from(
-            "Size of HLS playlist exceeds maximum of 16MB",
-        ))));
-    }
-
-    let bucket = create_bucket(
-        &broker.bucket,
-        &broker.endpoint,
-        &broker.access_key,
-        &broker.secret_key,
-        broker.is_aws_region,
-    )?;
-
-    let object_response = bucket.get_object(object_key).await.map_err(Error::from)?;
-    if object_response.status_code() >= 300 {
-        return Err(warp::reject::custom(Error::S3ResponseError(
-            object_response.status_code(),
-        )));
-    }
+    let (mut signer, playlist) = load_manifest(&object, &broker).await?;
 
     let mut response_builder = Response::builder()
         .header("Content-Type", "application/vnd.apple.mpegurl")
         .header("Accept-Ranges", "none")
         .header("Cache-Control", "no-store");
 
-    if m3u8_rs::is_master_playlist(object_response.bytes()) {
+    if m3u8_rs::is_master_playlist(&playlist) {
         // nothing needs to be done for master playlists as it only contains the relative file names for the media playlists,
         // which will then be retrieved from the same path leading to this endpoint
         log::debug!(
             "Called get_presigned_hls_playlist_handler for master playlist {object_key}, returning master playlist as is (duration {}ms)",
             now.elapsed().as_millis()
         );
-        response_builder = response_builder.header("Content-Length", object_response.bytes().len());
+        response_builder = response_builder.header("Content-Length", playlist.len());
         Ok(response_builder
-            .body(Vec::from(object_response.as_slice()))
+            .body(playlist.to_vec())
             .map_err(|e| Error::HyperError(e.to_string()))?)
     } else {
-        match m3u8_rs::parse_media_playlist(object_response.as_slice()) {
+        match m3u8_rs::parse_media_playlist(&playlist) {
             Ok((_, mut pl)) => {
-                let mut presigned_url_map = HashMap::<String, String>::new();
-                for segment in pl.segments.iter_mut() {
+                for segment in &mut pl.segments {
                     if let Some(map) = segment.map.as_mut() {
-                        presign_hls_media_uri(
-                            &bucket,
-                            object_key,
-                            &mut map.uri,
-                            &mut presigned_url_map,
-                        )
-                        .await?;
+                        map.uri = signer.sign(&map.uri).await?.to_owned();
                     }
-
-                    presign_hls_media_uri(
-                        &bucket,
-                        object_key,
-                        &mut segment.uri,
-                        &mut presigned_url_map,
-                    )
-                    .await?;
+                    segment.uri = signer.sign(&segment.uri).await?.to_owned();
                 }
 
-                let mut buff = Vec::with_capacity(object_response.bytes().len());
+                let mut buff = Vec::with_capacity(playlist.len());
                 pl.write_to(&mut buff)
                     .map_err(|e| Error::IoError(e.to_string()))?;
 
@@ -422,39 +384,151 @@ pub async fn get_presigned_hls_playlist_handler(
     }
 }
 
-async fn presign_hls_media_uri(
-    bucket: &Bucket,
-    playlist_object_key: &str,
-    uri: &mut String,
-    presigned_url_map: &mut HashMap<String, String>,
-) -> Result<(), Error> {
-    let original_uri = uri.clone();
+pub async fn get_presigned_preview_index_handler(
+    requested_path: Peek,
+) -> Result<impl Reply, Rejection> {
+    let object_key = requested_path.as_str();
+    let mut connection = acquire_db_connection().await?;
+    let (object, broker) = load_object(object_key, &mut connection).await?;
 
-    if let Some(presigned_url) = presigned_url_map.get(&original_uri) {
-        *uri = presigned_url.clone();
-        return Ok(());
+    if !matches!(object.object_type, ObjectType::PreviewIndex) {
+        return Err(Error::InvalidRequestInputError(String::from(
+            "Expected a video preview index",
+        ))
+        .into());
     }
 
-    let object_path = if let Some(last_slash) = playlist_object_key.rfind('/') {
-        let dir = &playlist_object_key[..=last_slash];
-        format!("{dir}{original_uri}")
-    } else {
-        original_uri.clone()
-    };
-
-    let presigned_url = bucket
-        .presign_get(&object_path, *PRESIGNED_GET_EXPIRATION_SECS, None)
+    let sprite_keys = video_preview_sprite::table
+        .inner_join(
+            s3_object::table.on(s3_object::object_key.eq(video_preview_sprite::sprite_object_key)),
+        )
+        .filter(video_preview_sprite::preview_object_key.eq(object_key))
+        .filter(s3_object::fk_broker.eq(object.fk_broker))
+        .filter(s3_object::object_type.eq(ObjectType::PreviewSprite))
+        .select(video_preview_sprite::sprite_object_key)
+        .load::<String>(&mut connection)
         .await
         .map_err(Error::from)?;
 
-    log::debug!(
-        "Generated presigned URL for {playlist_object_key} media object {object_path}: {presigned_url}"
-    );
+    drop(connection);
 
-    presigned_url_map.insert(original_uri, presigned_url.clone());
-    *uri = presigned_url;
+    let (mut signer, index) = load_manifest(&object, &broker).await?;
+    let sprites = sprite_keys
+        .iter()
+        .filter_map(|key| key.strip_prefix(signer.directory))
+        .collect();
+    let index = presign_preview_index(&index, &mut signer, &sprites).await?;
+    Ok(Response::builder()
+        .header("Content-Type", "text/vtt; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .header("Accept-Ranges", "none")
+        .header("Content-Length", index.len())
+        .body(index)
+        .map_err(|e| Error::HyperError(e.to_string()))?)
+}
 
-    Ok(())
+async fn presign_preview_index(
+    index: &[u8],
+    signer: &mut ManifestSigner<'_>,
+    sprites: &HashSet<&str>,
+) -> Result<String, Error> {
+    static SPRITE_CUE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^([a-zA-Z0-9_-]+\.webp)(#xywh=[0-9]+,[0-9]+,[0-9]+,[0-9]+)$").unwrap()
+    });
+
+    let invalid_index = || Error::InternalError(String::from("Invalid video preview index"));
+    let index = std::str::from_utf8(index).map_err(|_| invalid_index())?;
+    if index.lines().next() != Some("WEBVTT") {
+        return Err(invalid_index());
+    }
+    let mut result = String::with_capacity(index.len());
+    for line in index.lines() {
+        if line.is_empty() || line == "WEBVTT" || line.contains(" --> ") {
+            result.push_str(line);
+        } else {
+            let cue = SPRITE_CUE.captures(line).ok_or_else(invalid_index)?;
+            let file = &cue[1];
+            if !sprites.contains(file) {
+                return Err(invalid_index());
+            }
+            // The fragment is local to the player. All tiles on a sheet share one signature.
+            result.push_str(signer.sign(file).await?);
+            result.push_str(&cue[2]);
+        }
+        result.push('\n');
+    }
+    Ok(result)
+}
+
+struct ManifestSigner<'a> {
+    bucket: Bucket,
+    directory: &'a str,
+    urls: HashMap<String, String>,
+}
+
+impl ManifestSigner<'_> {
+    async fn sign(&mut self, uri: &str) -> Result<&str, Error> {
+        let entry = self.urls.entry(uri.to_owned());
+        let url = match entry {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let key = format!("{}{uri}", self.directory);
+                let url = self
+                    .bucket
+                    .presign_get(&key, *PRESIGNED_GET_EXPIRATION_SECS, None)
+                    .await?;
+                entry.insert(url)
+            }
+        };
+        Ok(url)
+    }
+}
+
+async fn load_manifest<'a>(
+    object: &'a S3Object,
+    broker: &Broker,
+) -> Result<(ManifestSigner<'a>, Bytes), Error> {
+    if *PRESIGNED_GET_EXPIRATION_SECS == 0 || !broker.enable_presigned_get {
+        return Err(Error::BadRequestError(String::from(
+            "Presigned get is disabled",
+        )));
+    }
+
+    // Both playlists and preview indices are rewritten in memory, neither realistically exceed 16MB in practice
+    if object.size_bytes > 16 << 20 {
+        return Err(Error::InternalError(String::from(
+            "Size of manifest exceeds maximum of 16MB",
+        )));
+    }
+
+    let bucket = create_bucket(
+        &broker.bucket,
+        &broker.endpoint,
+        &broker.access_key,
+        &broker.secret_key,
+        broker.is_aws_region,
+    )?;
+
+    let object_response = bucket
+        .get_object(&object.object_key)
+        .await
+        .map_err(Error::from)?;
+    if object_response.status_code() >= 300 {
+        return Err(Error::S3ResponseError(object_response.status_code()));
+    }
+
+    let directory = object
+        .object_key
+        .rfind('/')
+        .map_or("", |i| &object.object_key[..=i]);
+    Ok((
+        ManifestSigner {
+            bucket,
+            directory,
+            urls: HashMap::new(),
+        },
+        object_response.into_bytes(),
+    ))
 }
 
 #[derive(Deserialize, Validate)]
@@ -674,5 +748,53 @@ pub async fn get_system_bucket(
             Ok(Some((broker, bucket)))
         }
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn signer() -> ManifestSigner<'static> {
+        ManifestSigner {
+            bucket: create_bucket("test", "https://storage.example", "key", "secret", false)
+                .unwrap(),
+            directory: "video/previews/",
+            urls: HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_tiles_share_a_signed_sprite_but_keep_their_coordinates() {
+        let mut signer = signer();
+        let index = b"WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n0.webp#xywh=0,0,320,180\n\n00:00:02.000 --> 00:00:04.000\n0.webp#xywh=320,0,320,180\n";
+        let signed = presign_preview_index(index, &mut signer, &HashSet::from(["0.webp"]))
+            .await
+            .unwrap();
+
+        assert_eq!(signer.urls.len(), 1);
+        let url = &signer.urls["0.webp"];
+        assert!(url.contains("/video/previews/0.webp?"));
+        assert!(!url.contains("xywh"));
+        assert_eq!(
+            signed,
+            std::str::from_utf8(index).unwrap().replace("0.webp", url)
+        );
+    }
+
+    #[tokio::test]
+    async fn preview_index_rejects_unrelated_sprites() {
+        let mut signer = signer();
+        let sprites = HashSet::from(["0.webp"]);
+        for file in ["other.webp", "../0.webp", "https://example.org/0.webp"] {
+            let index =
+                format!("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n{file}#xywh=0,0,320,180\n");
+            assert!(
+                presign_preview_index(index.as_bytes(), &mut signer, &sprites)
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(signer.urls.is_empty());
     }
 }

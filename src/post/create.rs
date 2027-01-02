@@ -1,5 +1,5 @@
 use chrono::Utc;
-use diesel::{JoinOnDsl, OptionalExtension, QueryDsl, Table};
+use diesel::{BoolExpressionMethods, JoinOnDsl, OptionalExtension, QueryDsl, Table};
 use diesel_async::RunQueryDsl;
 use serde::Deserialize;
 use validator::Validate;
@@ -20,7 +20,7 @@ use crate::{
     diesel::ExpressionMethods,
     error::{Error, TransactionRuntimeError},
     model::{
-        NewPost, NewPostCollection, NewPostCollectionItem, Post, PostCollection,
+        NewPost, NewPostCollection, NewPostCollectionItem, ObjectType, Post, PostCollection,
         PostCollectionGroupAccess, PostCollectionTag, PostGroupAccess, PostTag, S3Object,
         S3ObjectMetadata, User, UserPublic,
     },
@@ -84,6 +84,22 @@ pub async fn create_post_handler(
     // deletes or creates relevant tags
     let (post_detailed, apply_auto_tags_task) =
         run_serializable_transaction(&mut connection, async |connection| {
+            let (s3_object, s3_object_metadata) = s3_object::table
+                .filter(s3_object::object_key.eq(&create_post_request.s3_object))
+                .inner_join(s3_object_metadata::table)
+                .get_result::<(S3Object, S3ObjectMetadata)>(connection)
+                .await
+                .optional()?
+                .ok_or_else(|| {
+                    Error::InaccessibleObjectKeyError(create_post_request.s3_object.clone())
+                })?;
+            if !matches!(s3_object.object_type, ObjectType::Original) {
+                return Err(Error::InvalidRequestInputError(String::from(
+                    "Posts must reference an original S3 object",
+                ))
+                .into());
+            }
+
             let set_tags = handle_entered_and_selected_tags(
                 &create_post_request.selected_tags,
                 create_post_request.entered_tags,
@@ -92,24 +108,14 @@ pub async fn create_post_handler(
             )
             .await?;
 
-            let object_key = &create_post_request.s3_object;
-            let metadata_title: Option<String> = if create_post_request.title.is_none() {
-                s3_object_metadata::table
-                    .select(s3_object_metadata::title)
-                    .filter(s3_object_metadata::object_key.eq(object_key))
-                    .get_result::<Option<String>>(connection)
-                    .await
-                    .optional()?
-                    .flatten()
-            } else {
-                None
-            };
-
             let post = diesel::insert_into(post::table)
                 .values(NewPost {
                     data_url: create_post_request.data_url.clone(),
                     source_url: create_post_request.source_url.clone(),
-                    title: create_post_request.title.clone().or(metadata_title),
+                    title: create_post_request
+                        .title
+                        .clone()
+                        .or_else(|| s3_object_metadata.title.clone()),
                     fk_create_user: user.pk,
                     s3_object: create_post_request.s3_object.clone(),
                     thumbnail_url: create_post_request.thumbnail_url.clone(),
@@ -184,13 +190,6 @@ pub async fn create_post_handler(
                 .await
                 .map_err(Error::from)?;
             let is_deletable = post.is_deletable(Some(&user), connection).await?;
-            let (s3_object, s3_object_metadata) = s3_object::table
-                .filter(s3_object::object_key.eq(&post.s3_object))
-                .inner_join(s3_object_metadata::table)
-                .get_result::<(S3Object, S3ObjectMetadata)>(connection)
-                .await
-                .map_err(Error::from)?;
-
             let post_detailed = PostDetailed {
                 pk: post.pk,
                 data_url: post.data_url,
@@ -285,7 +284,28 @@ pub async fn create_post_collection_handler(
             )
             .await?;
 
-            let post_collection = diesel::insert_into(post_collection::table)
+            let mut poster_object = if let Some(ref poster_object_key) = request.poster_object_key
+                && !poster_object_key.trim().is_empty()
+            {
+                Some(
+                    s3_object::table
+                        .filter(
+                            s3_object::object_key
+                                .eq(poster_object_key)
+                                .and(s3_object::object_type.eq(ObjectType::Original)),
+                        )
+                        .first::<S3Object>(connection)
+                        .await
+                        .optional()?
+                        .ok_or_else(|| {
+                            Error::InvalidEntityReferenceError(poster_object_key.clone())
+                        })?,
+                )
+            } else {
+                None
+            };
+
+            let mut post_collection = diesel::insert_into(post_collection::table)
                 .values(NewPostCollection {
                     title: request.title,
                     fk_create_user: user.pk,
@@ -405,15 +425,15 @@ pub async fn create_post_collection_handler(
                 }
             }
 
-            if post_collection.poster_object_key.is_none() {
-                let thumbnail_object =
+            if poster_object.is_none() {
+                poster_object =
                     load_post_collection_poster_object(post_collection.pk, connection).await?;
 
-                if let Some(thumbnail_object) = thumbnail_object {
-                    diesel::update(post_collection::table)
+                if let Some(ref thumbnail_object) = poster_object {
+                    post_collection = diesel::update(post_collection::table)
                         .filter(post_collection::pk.eq(post_collection.pk))
                         .set(post_collection::poster_object_key.eq(&thumbnail_object.object_key))
-                        .execute(connection)
+                        .get_result(connection)
                         .await?;
                 }
             }
@@ -449,19 +469,6 @@ pub async fn create_post_collection_handler(
             let is_deletable = post_collection
                 .is_deletable(Some(&user), connection)
                 .await?;
-            let poster_object =
-                if let Some(ref poster_object_key) = post_collection.poster_object_key {
-                    Some(
-                        s3_object::table
-                            .filter(s3_object::object_key.eq(poster_object_key))
-                            .get_result::<S3Object>(connection)
-                            .await
-                            .map_err(Error::from)?,
-                    )
-                } else {
-                    None
-                };
-
             let post_collection_detailed = PostCollectionDetailed {
                 pk: post_collection.pk,
                 title: post_collection.title,

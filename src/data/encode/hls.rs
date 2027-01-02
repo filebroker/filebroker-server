@@ -1167,6 +1167,10 @@ async fn persist_hls_transcode_results(
         metadata_locked_at: None,
         metadata_fail_count: None,
         derived_from: Some(source_object_key.to_string()),
+        preview_object_key: None,
+        preview_locked_at: None,
+        preview_fail_count: None,
+        preview_disabled: true,
         object_type: ObjectType::HlsPlaylist,
     }];
 
@@ -1204,6 +1208,10 @@ async fn persist_hls_transcode_results(
             metadata_locked_at: None,
             metadata_fail_count: None,
             derived_from: Some(source_object_key.to_string()),
+            preview_object_key: None,
+            preview_locked_at: None,
+            preview_fail_count: None,
+            preview_disabled: true,
             object_type: ObjectType::HlsPlaylist,
         });
 
@@ -1227,6 +1235,10 @@ async fn persist_hls_transcode_results(
             metadata_locked_at: None,
             metadata_fail_count: None,
             derived_from: Some(source_object_key.to_string()),
+            preview_object_key: None,
+            preview_locked_at: None,
+            preview_fail_count: None,
+            preview_disabled: true,
             object_type: ObjectType::HlsSegment,
         });
     }

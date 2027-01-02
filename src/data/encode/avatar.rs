@@ -162,6 +162,10 @@ pub async fn generate_avatar(
         metadata_locked_at: None,
         metadata_fail_count: None,
         derived_from: Some(source_object_key),
+        preview_object_key: None,
+        preview_locked_at: None,
+        preview_fail_count: None,
+        preview_disabled: true,
         object_type: ObjectType::Avatar,
     })
 }

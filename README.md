@@ -105,6 +105,9 @@ Defaults to `[https|http]://localhost:{FILEBROKER_API_PORT}/` using https if a `
 `FILEBROKER_CONCURRENT_VIDEO_TRANSCODE_LIMIT` (optional, usize): Maximum number of videos to be transcoded with ffmpeg concurrently.
 Defaults to the number of CPUs / 2 or a maximum of 8.
 
+`FILEBROKER_CONCURRENT_VIDEO_PREVIEW_LIMIT` (optional, non-zero usize) limits concurrent video preview jobs per server instance.
+The default is twice the number of available logical CPUs. HLS transcoding has a separate limit.
+
 `FILEBROKER_TASK_POOL_WORKER_COUNT` (optional, usize): Number of worker threads in the pool for scheduled background tasks.
 Defaults to 4.
 
@@ -114,6 +117,9 @@ videos uploaded to this server directly will still get transcoded.
 
 `FILEBROKER_DISABLE_GENERATE_MISSING_THUMBNAILS` (optional, boolean): Disable task that generates missing thumbnails in
 the background, thumbnails for objects uploaded to this server will still be created.
+
+`FILEBROKER_DISABLE_GENERATE_MISSING_VIDEO_PREVIEWS` (optional, boolean): Disable the background task that generates
+missing video previews. Previews for videos uploaded directly to this server will still be created.
 
 `FILEBROKER_DISABLE_LOAD_MISSING_METADATA` (optional, boolean): Disable task that loads missing s3 object metadata.
 
